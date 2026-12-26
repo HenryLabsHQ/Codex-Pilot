@@ -1,0 +1,458 @@
+import concurrent.futures
+import contextlib
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parent
+NODE = shutil.which("node")
+PYTHON = str(Path(sys.executable).resolve())
+FILE = "ralph-loop-config.json"
+
+
+class Hooks(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="offline test ", dir=ROOT)
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.home = self.root / ".codex"
+        self.hooks = self.home / "hooks"
+        self.hooks.mkdir(parents=True)
+        for name in ("ralph-queue-relay.mjs", "ralph-stop-hook.mjs", "ralph-daemon.mjs", "ralph-helper.py"):
+            shutil.copyfile(ROOT.parent / "hooks" / name, self.hooks / name)
+        self.cfg = dict(enabled=True, runId="first", defaultPrompt="abc", mode="hybrid", delaySeconds=0,
+                        minTurnSeconds=0, maxInlineBlocks=3, threads={"A": dict(enabled=True, maxLoops=0)},
+                        codexExe=PYTHON)
+        self.save()
+        with contextlib.closing(sqlite3.connect(self.home / "state_5.sqlite")) as con:
+            con.execute("CREATE TABLE threads(id TEXT PRIMARY KEY,title TEXT,rollout_path TEXT,updated_at INTEGER,archived INTEGER)")
+            for thread in ["A", "B"] + [str(i) for i in range(7)]:
+                con.execute("INSERT INTO threads VALUES(?,?,?,?,?)", (thread, "test", thread+".jsonl", 1, 0))
+                (self.home / (thread + ".jsonl")).write_text(json.dumps(dict(payload=dict(type="task_started", turn_id="t1"))))
+            con.commit()
+        self.env = {k:v for k,v in os.environ.items() if k.upper() in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")}
+        self.env.update(USERPROFILE=str(self.root), LOCALAPPDATA=str(self.root), HOME=str(self.root),
+                        CODEX_HOME=str(self.home), PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1",
+                        PATH=os.pathsep.join((str(Path(PYTHON).parent), str(Path(NODE).parent))))
+        # sys.executable receives the queue argument as a filename. It runs this
+        # local stub only; no real CLI appears on the child processes' PATH.
+        (self.root / "queue").write_text(
+            "from pathlib import Path\nimport json,sys\n"
+            "with open('calls.jsonl','a',encoding='utf8') as f: f.write(json.dumps(sys.argv[1:])+'\\n')\n"
+            "sys.exit(1 if Path('fail').exists() else 0)\n", encoding="utf8")
+        self.opts = dict(cwd=self.root, env=self.env, encoding="utf8",
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def save(self):
+        file = self.home / FILE
+        tmp = self.home / "config.new"
+        tmp.write_text(json.dumps(self.cfg), encoding="utf-8-sig")
+        tmp.replace(file)
+
+    def hook(self, tid="A", turn="t1", msg="OK", active=False, sync=True):
+        if sync and turn != "t1":
+            self.trace([dict(type="task_started", turn_id=turn)], tid)
+
+        payload = dict(session_id=tid, turn_id=turn, last_assistant_message=msg, stop_hook_active=active)
+        proc = subprocess.run([NODE, self.hooks / "ralph-stop-hook.mjs"], input=json.dumps(payload),
+                              capture_output=True, timeout=8, check=True, **self.opts)
+        return json.loads(proc.stdout)
+
+    def trace(self, events, tid="A"):
+        file = self.home / (tid+".jsonl")
+        file.write_text("".join(json.dumps(dict(payload=event)) + "\n" for event in events), encoding="utf8")
+
+    def state(self, tid="A"):
+        file = self.hooks / "ralph-state.json"
+        if not file.exists():
+            return {}
+        return json.loads(file.read_text(encoding="utf8"))["sessions"].get(tid, {})
+
+    def calls(self):
+        p = self.root / "calls.jsonl"
+        return [json.loads(line) for line in p.read_text(encoding="utf8").splitlines()] if p.exists() else []
+
+    def wait(self, condition, seconds=7):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if condition():
+                return
+            time.sleep(.08)
+        self.fail("Timed out waiting for offline fixture")
+
+    def test_parallel_hooks_and_inline_limit(self):
+        self.cfg["threads"].update({str(i):dict(enabled=True) for i in range(7)})
+        self.cfg["threads"]["A"]["maxLoops"] = 2
+        self.save()
+        with concurrent.futures.ThreadPoolExecutor(11) as pool:
+            results = list(pool.map(self.hook, ["A"]*4 + [str(i) for i in range(7)]))
+        self.assertEqual(sum(r.get("decision") == "block" for r in results), 8)
+        self.assertTrue(all(self.state(str(i))["count"] == 1 for i in range(7)))
+        self.assertEqual(self.hook(msg="second", active=True)["decision"], "block")
+        self.assertEqual(self.hook(turn="t2"), {})
+        self.assertEqual(self.state()["count"], 2)
+        self.assertEqual(self.calls(), [])
+
+    def test_relay_success_failure_cancel(self):
+        self.cfg["mode"] = "queue_relay"
+        self.save()
+        self.assertEqual(self.hook(), {})
+        self.assertEqual(self.hook(), {})
+        self.assertEqual(self.state()["count"], 0)
+        self.trace([dict(type="task_complete", turn_id="t1", last_agent_message="OK")])
+        self.cfg["defaultPrompt"] = "new value"
+        self.save()
+        self.wait(lambda: self.state().get("count") == 1)
+        self.assertEqual(self.calls(), [["--thread","A","--message","new value","--resume"]])
+        (self.root / "fail").touch()
+        self.assertEqual(self.hook(turn="t2"), {})
+        self.trace([dict(type="task_complete", turn_id="t2", last_agent_message="OK")])
+        self.wait(lambda: not self.state().get("pending"))
+        self.assertEqual(self.state()["count"], 1)
+        self.assertEqual(self.state()["lastAction"], "queue_failed")
+        self.assertEqual(self.hook(turn="t3", msg="new run"), {})
+        self.cfg["runId"] = "other"
+        self.save()
+        self.wait(lambda: not self.state().get("pending"))
+        self.assertEqual(self.hook(turn="t4", msg="other run"), {})
+        (self.home / FILE).write_text("broken", encoding="utf8")
+        self.wait(lambda: not self.state().get("pending"))
+        self.assertEqual(len(self.calls()), 2)
+        time.sleep(.2)
+
+    def test_wait_cancel_disable_and_max(self):
+        self.cfg.update(delaySeconds=1)
+        self.save()
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            running = pool.submit(self.hook)
+            self.wait(lambda: self.state().get("pending"))
+            self.cfg["enabled"] = False
+            self.save()
+            self.assertEqual(running.result(), {})
+        self.assertEqual(self.state().get("count"), 0)
+        self.cfg.update(enabled=True, delaySeconds=0)
+        self.save()
+        self.assertEqual(self.hook()["decision"], "block")
+        self.cfg.update(delaySeconds=1)
+        self.save()
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            running = pool.submit(self.hook, "A", "t2")
+            self.wait(lambda: self.state().get("pending"))
+            self.cfg["threads"]["A"]["maxLoops"] = 1
+            self.save()
+            self.assertEqual(running.result(), {})
+        self.assertEqual(self.state()["count"], 1)
+        self.assertEqual(self.calls(), [])
+
+    def test_stop_phrase_and_corrupt_state(self):
+        self.cfg["stopPhrase"] = "stop-now"
+        self.save()
+        self.assertEqual(self.hook(msg="end stop-now"), {})
+        self.assertEqual(self.state().get("count"), 0)
+        path = self.hooks / "ralph-state.json"
+        path.write_text("broken", encoding="utf8")
+        self.assertEqual(self.hook(turn="t2"), {})
+        self.assertEqual(path.read_text(encoding="utf8"), "broken")
+        self.assertEqual(self.calls(), [])
+
+    def seed_db(self):
+        with contextlib.closing(sqlite3.connect(self.home / "state_6.sqlite")) as con:
+            con.execute("CREATE TABLE threads(id TEXT PRIMARY KEY,title TEXT,rollout_path TEXT,updated_at INTEGER,archived INTEGER)")
+            for i in range(85):
+                con.execute("INSERT INTO threads VALUES(?,?,?,?,?)", (str(i),"test",None,100+i,0))
+            con.execute("INSERT INTO threads VALUES('A','A','trace.jsonl',1,0)")
+            con.execute("INSERT INTO threads VALUES('X','hidden',NULL,0,1)")
+            con.commit()
+        self.write_trace("task_complete", "ok")
+
+    def write_trace(self, kind, text):
+        objs = [dict(type="task_started", turn_id="t1"), dict(type=kind,turn_id="t1",last_agent_message=text)]
+        (self.home / "trace.jsonl").write_text(
+            "".join(json.dumps(dict(payload=p)) + "\n" for p in objs),encoding="utf8")
+
+    def helper(self, *args):
+        return json.loads(subprocess.check_output([PYTHON, self.hooks/"ralph-helper.py",*args], timeout=5, **self.opts))
+
+    def test_older_selections_and_abort(self):
+        self.seed_db()
+        self.cfg["stopPhrase"] = "finish"
+        self.cfg["threads"]["X"] = dict(enabled=True)
+        self.save()
+        self.write_trace("task_complete","x"*400+"finish")
+        rows = self.helper("list","40")["threads"]
+        self.assertEqual(len(rows),41)
+        self.assertEqual(rows[-1]["id"],"A")
+        self.assertTrue(rows[-1]["stopPhraseHit"])
+        self.assertEqual(self.helper("tail","1")["id"],"1")
+        self.write_trace("turn_aborted","")
+        self.assertEqual(self.helper("tail","A")["status"], "aborted")
+        (self.home / "trace.jsonl").write_text(json.dumps(dict(payload=dict(type="task_started",turn_id="t2"))))
+        os.utime(self.home / "trace.jsonl", (1,1))
+        self.assertEqual(self.helper("tail","A")["status"], "running")
+        with contextlib.closing(sqlite3.connect(self.home / "queue_1.sqlite")) as con:
+            con.execute("CREATE TABLE queued_items(thread_id TEXT)")
+            con.execute("INSERT INTO queued_items VALUES('A')")
+            con.commit()
+        self.assertTrue(self.helper("tail","A")["queued"])
+
+    def test_terminal_and_uncertain_replies(self):
+        for index, message in enumerate(("任务已全部完成。", "All tasks are complete!", "Tarea completada.",
+                                         "作業が完了しました。", "Всё готово!", "تم إنجاز المهمة.")):
+            self.assertEqual(self.hook(turn="done"+str(index), msg=message), {})
+            self.assertEqual(self.state()["pauseReason"], "completed")
+        for index, message in enumerate(("请确认下一步", "I need your approval.", "Veuillez confirmer cette opération.")):
+            self.assertEqual(self.hook(turn="ask"+str(index), msg=message), {})
+            self.assertEqual(self.state()["pauseReason"], "needs_input")
+        for index, msg in enumerate(("第一步已完成，接下来处理第二步。", "The task is not complete.", "All done. Next step: verify.")):
+            self.assertEqual(self.hook(turn="go"+str(index), msg=msg)["decision"], "block")
+        self.cfg["autoComplete"] = False
+        self.save()
+        self.assertEqual(self.hook(turn="go4", msg="全部完成。")["decision"], "block")
+        self.assertEqual(self.calls(), [])
+
+    def test_stall_and_resume_are_per_thread(self):
+        for i in (1,2):
+            result = self.hook(turn="s"+str(i), msg="第%d轮，仍无进展，等待资源。" % i)
+            self.assertEqual(result["decision"], "block")
+        self.assertEqual(self.hook(turn="s3", msg="第3轮，暂无进展，等资源。"), {})
+        self.assertEqual(self.state()["pauseReason"], "stalled")
+        self.assertEqual(self.state()["stallCount"], 3)
+        self.cfg["threads"]["B"] = dict(enabled=True)
+        self.save()
+        self.assertEqual(self.hook("B", msg="new thread")["decision"], "block")
+        self.assertEqual(self.hook(turn="s3", msg="unchanged"), {})
+        self.cfg["threads"]["A"]["resumeKey"] = "manual-1"
+        self.save()
+        self.assertEqual(self.hook(turn="s3", msg="unchanged")["decision"], "block")
+        self.assertFalse(self.state()["pauseReason"])
+        self.assertEqual(self.hook(turn="s3", msg="unchanged"), {})
+        self.assertNotIn("暂无进展", (self.hooks/"ralph-state.json").read_text(encoding="utf8"))
+
+    def test_similar_replies_and_progress(self):
+        for i in (1,2,3):
+            msg = "Attempt #%d. Waiting for the same operation to return a result." % i
+            result = self.hook(turn="p"+str(i), msg=msg)
+            self.assertEqual(bool(result), i != 3)
+        self.assertEqual(self.state()["pauseReason"], "stalled")
+        for i in range(4):
+            turn = "work"+str(i)
+            self.trace([dict(type="task_started",turn_id=turn),
+                        dict(type="exec_command_end",turn_id=turn,exit_code=0,success=True)])
+            self.assertEqual(self.hook(turn=turn,msg="matching status",sync=False)["decision"],"block")
+            self.assertEqual(self.state()["stallCount"],0)
+
+    def test_abort_stale_and_unreadable(self):
+        self.trace([dict(type="turn_aborted",turn_id="t1")])
+        self.assertEqual(self.hook(), {})
+        self.assertEqual(self.state()["pauseReason"], "interrupted")
+        self.assertEqual(self.hook(turn="old",sync=False), {})
+        self.trace([dict(type="task_started",turn_id="now")])
+        self.assertEqual(self.hook(), {})
+        self.trace([dict(type="task_started",turn_id="t1"),dict(type="request_user_input",turn_id="t1")])
+        self.assertEqual(self.hook(), {})
+        self.assertEqual(self.state()["pauseReason"], "needs_input")
+        self.trace([])
+        self.assertEqual(self.hook(), {})
+        self.assertEqual(self.calls(), [])
+
+    def test_abort_while_waiting(self):
+        self.cfg["delaySeconds"] = 1
+        self.save()
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            running = pool.submit(self.hook)
+            self.wait(lambda: self.state().get("pending"))
+            self.trace([dict(type="turn_aborted",turn_id="t1")])
+            self.assertEqual(running.result(), {})
+        self.assertEqual(self.state()["pauseReason"], "interrupted")
+        self.assertEqual(self.state().get("count"),0)
+
+    def test_quota_wait_and_recover_once(self):
+        reset_at = int(time.time()) + 4
+        self.trace([dict(type="task_started",turn_id="t1"),
+                    dict(type="error",turn_id="t1",codex_error_info="usage_limit_exceeded",resets_at=reset_at)])
+        self.assertEqual(self.hook(), {})
+        self.assertEqual(self.state()["pauseReason"],"quota")
+        self.assertEqual(self.state()["pauseUntil"], reset_at * 1000)
+        self.cfg["threads"]["A"]["resumeKey"] = "early"
+        self.save()
+        self.assertEqual(self.hook(), {})
+        self.assertEqual(self.calls(), [])
+        daemon = subprocess.Popen([NODE,self.hooks/"ralph-daemon.mjs"], **self.opts)
+        try:
+            self.wait(lambda: self.state().get("count") == 1, seconds=16)
+            self.assertGreaterEqual(time.time(), reset_at)
+            self.assertEqual(self.calls(), [["--thread","A","--message","abc","--resume"]])
+            self.assertFalse(self.state().get("pauseReason"))
+            self.assertEqual(self.hook(), {})
+            self.assertFalse(self.state().get("pauseReason"))
+            self.assertEqual(len(self.calls()),1)
+        finally:
+            self.cfg.update(enabled=False)
+            self.save()
+            daemon.wait(timeout=6)
+
+    def test_unknown_quota_and_generic_error(self):
+        self.trace([dict(type="task_started",turn_id="t1"),
+                    dict(type="error",turn_id="t1",codex_error_info="usage_limit_exceeded")])
+        self.assertEqual(self.hook(), {})
+        self.assertEqual(self.state()["pauseReason"], "quota")
+        self.assertEqual(self.state()["pauseUntil"],0)
+        self.trace([dict(type="task_started",turn_id="t2"),dict(type="error",turn_id="t2",message="429")])
+        self.assertEqual(self.hook(turn="t2",sync=False), {})
+        self.assertEqual(self.state().get("count"), 0)
+        self.assertEqual(self.calls(), [])
+
+    def dispatch_now(self):
+        # Skip polling delays in this focused test. Production decision, state,
+        # helper and transport code are used unchanged, against the fixture.
+        source = """
+            import {pathToFileURL} from 'node:url';
+            const m = await import(pathToFileURL(process.argv[1]).href);
+            const row = m.tail("A"), cfg = m.readConfig();
+            if (m.observe("A", row, cfg.runId)) {
+                const p = m.reserve("A", row.lastTurnId, row.lastAssistantMessage || "",
+                    false, "daemon", cfg.runId, {wait:0,streak:0}, row);
+                if (p) m.dispatch("A",p.token,"daemon");
+            }
+        """
+        subprocess.run([NODE, "--input-type=module", "--eval", source, self.hooks/"ralph-queue-relay.mjs"],
+                       check=True, timeout=6, **self.opts)
+
+    def test_manual_resume_unknown_reset_and_completed(self):
+        self.trace([dict(type="task_started",turn_id="t1"),
+                    dict(type="error",turn_id="t1",codex_error_info="usage_limit_exceeded")])
+        self.dispatch_now()
+        self.dispatch_now()
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.state()["pauseReason"],"quota")
+        self.cfg["threads"]["A"]["resumeKey"] = "approve-reset"
+        self.save()
+        self.dispatch_now()
+        self.dispatch_now()
+        self.assertEqual(len(self.calls()),1)
+        self.assertEqual(self.calls()[-1][-1],"--resume")
+        self.trace([dict(type="task_complete",turn_id="t2",last_agent_message="All done.")])
+        self.dispatch_now()
+        self.assertEqual(self.state()["pauseReason"],"completed")
+        self.cfg["threads"]["A"]["resumeKey"] = "approve-reopen"
+        self.save()
+        self.dispatch_now()
+        self.dispatch_now()
+        self.assertEqual(len(self.calls()),2)
+        self.assertEqual(self.state()["count"],2)
+        self.assertEqual(self.calls()[-1][-1],"--resume")
+        self.assertFalse(self.state().get("pauseReason"))
+
+    def test_cli_failure_pauses_no_automatic_retry(self):
+        self.trace([dict(type="task_complete",turn_id="t1",last_agent_message="work")])
+        (self.root/"fail").touch()
+        self.dispatch_now()
+        self.dispatch_now()
+        self.assertEqual(self.state()["pauseReason"],"queue_failed")
+        self.assertEqual(self.state().get("count"),0)
+        self.assertEqual(len(self.calls()),1)
+        self.cfg["threads"]["A"]["resumeKey"] = "try-again"
+        self.save()
+        (self.root/"fail").unlink()
+        self.dispatch_now()
+        self.assertEqual(self.state()["count"],1)
+        self.assertEqual(len(self.calls()),2)
+
+    def test_cli_quotas_require_evidence(self):
+        self.trace([dict(type="task_complete",turn_id="t1",last_agent_message="work")])
+        code = "import json, sys\nprint(json.dumps({'error': {'type':'usage_limit_reached'}}),file=sys.stderr)\nsys.exit(1)\n"
+        (self.root/"queue").write_text(code,encoding="utf8")
+        self.dispatch_now()
+        self.assertEqual(self.state()["pauseReason"],"quota")
+        self.assertEqual(self.state()["pauseUntil"],0)
+        self.assertEqual(self.state()["count"],0)
+
+    def test_guard_owner_exit_disarms_hook_and_pending_relay(self):
+        # Simulate an abruptly terminated desktop owner. It starts an actual
+        # monitor against this isolated database and the Python queue stub.
+        self.cfg.update(enabled=False, ownerPid=0, mode="queue_relay", delaySeconds=5)
+        self.save()
+        owner_code = (
+            "import os,subprocess,sys,time\n"
+            "subprocess.Popen([sys.argv[1],sys.argv[2],'--parent-pid',str(os.getpid())],"
+            "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,"
+            "creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))\n"
+            "time.sleep(30)\n"
+        )
+        app = subprocess.Popen([PYTHON, "-c", owner_code, NODE, self.hooks/"ralph-daemon.mjs"], **self.opts)
+        pidfile = self.hooks / "ralph-daemon.pid"
+        try:
+            self.wait(pidfile.exists)
+            self.assertEqual(json.loads(pidfile.read_text())["parentPid"], app.pid)
+            self.cfg.update(enabled=True, ownerPid=app.pid, runId="managed-run")
+            self.save()
+            self.wait(lambda: json.loads(pidfile.read_text()).get("runId") == "managed-run")
+            self.assertEqual(self.hook(), {})
+            self.assertEqual(self.state()["pending"]["kind"], "relay")
+            self.trace([dict(type="task_complete",turn_id="t1",last_agent_message="OK")])
+        finally:
+            if app.poll() is None:
+                app.terminate()
+            app.wait(timeout=5)
+        self.wait(lambda: not pidfile.exists() and not self.state().get("pending"))
+        self.assertTrue(self.cfg["enabled"])
+        self.assertEqual(self.hook(turn="t2"), {})
+        self.assertNotIn("pending", self.state())
+        self.assertEqual(self.state()["count"],0)
+        self.assertEqual(self.calls(),[])
+        time.sleep(.2)
+
+    def test_guard_rejects_unrelated_registration(self):
+        self.cfg.update(enabled=True, ownerPid=os.getpid(), runId="new")
+        self.save()
+        pidfile = self.hooks / "ralph-daemon.pid"
+        self.assertEqual(self.hook(), {})
+        for owner, run in [(os.getpid(),"old"), (0,"new")]:
+            pidfile.write_text(json.dumps(dict(pid=os.getpid(),parentPid=owner,runId=run)))
+            self.assertEqual(self.hook(), {})
+        self.assertEqual(self.state(),{})
+        self.assertEqual(self.calls(),[])
+
+    def test_hyphen_prompt_is_one_cli_value(self):
+        self.cfg["defaultPrompt"] = "- first item\n- second item"
+        self.save()
+        self.trace([dict(type="task_complete",turn_id="t1",last_agent_message="work")])
+        self.dispatch_now()
+        self.assertEqual(self.calls(), [["--thread","A","--message="+self.cfg["defaultPrompt"]]])
+
+    def test_daemon_pid_and_double_dispatch(self):
+        self.seed_db()
+        self.cfg.update(enabled=False)
+        self.save()
+        launch = [NODE,self.hooks/"ralph-daemon.mjs"]
+        daemon = subprocess.Popen(launch, **self.opts)
+        try:
+            pidfile = self.hooks / "ralph-daemon.pid"
+            self.wait(pidfile.exists)
+            self.assertEqual(json.loads(pidfile.read_text())["pid"], daemon.pid)
+            subprocess.run(launch, timeout=4, check=True, **self.opts)
+            self.cfg.update(enabled=True)
+            self.save()
+            self.wait(lambda: self.state().get("count") == 1, seconds=14)
+            self.assertEqual(self.hook(), {})
+            self.assertEqual(len(self.calls()), 1)
+            self.assertEqual(self.calls()[0], ["--thread","A","--message","abc"])
+            self.cfg.update(enabled=False)
+            self.save()
+            self.assertEqual(daemon.wait(timeout=5),0)
+            self.assertFalse(pidfile.exists())
+        finally:
+            if daemon.poll() is None:
+                daemon.terminate()
+                daemon.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

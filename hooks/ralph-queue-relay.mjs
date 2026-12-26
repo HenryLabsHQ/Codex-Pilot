@@ -1,0 +1,494 @@
+// Shared state and queue transport for the Stop hook and fallback daemon.
+// Importing this file as a module never runs a queue command.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { randomUUID, createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+
+export const relayFile = fileURLToPath(import.meta.url);
+export const hooks = path.dirname(relayFile);
+const home = path.dirname(hooks);
+const configFile = path.join(home, "ralph-loop-config.json");
+const stateFile = path.join(hooks, "ralph-state.json");
+const logFile = path.join(hooks, "ralph-loop.log");
+export const pidFile = path.join(hooks, "ralph-daemon.pid");
+export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const pause = new Int32Array(new SharedArrayBuffer(4));
+
+export function log(event, id = "", detail = "") {
+  try {
+    const stamp = new Date().toLocaleString("sv-SE", { hour12: false });
+    const label = id ? digest(id).slice(0, 12) : "";
+    const line = "[" + stamp + "] " + event + (label ? " session=" + label : "") + " " + detail + "\n";
+    if (fs.existsSync(logFile) && fs.statSync(logFile).size > 262144) {
+      try { fs.renameSync(logFile, logFile + ".1"); } catch {}
+    }
+    fs.appendFileSync(logFile, line, "utf8");
+  } catch {}
+}
+
+function readJSON(file) {
+  return JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+}
+export function readConfig() {
+  try { return readJSON(configFile); } catch { return null; }
+}
+export function readPid() {
+  try { return readJSON(pidFile); } catch { return null; }
+}
+export function processAlive(pid, includeInaccessible = false) {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return includeInaccessible && error.code === "EPERM"; }
+}
+function ownerAlive(cfg) {
+  // Older configurations have no owner. For a desktop-managed run, both
+  // processes and this run's registration have to agree, including during
+  // detached relay waits and Stop hooks outside the monitor process.
+  if (cfg.ownerPid == null || cfg.ownerPid === 0) return true;
+  const pid = readPid();
+  return !!cfg.runId && pid?.parentPid === cfg.ownerPid && pid.runId === cfg.runId
+    && processAlive(cfg.ownerPid) && processAlive(pid.pid);
+}
+export function enabled(cfg, id, runId) {
+  return !!id && cfg?.enabled === true && Object.hasOwn(cfg.threads || {}, id)
+    && cfg.threads[id]?.enabled === true && (runId === undefined || (cfg.runId || "") === runId)
+    && ownerAlive(cfg);
+}
+export function atomicJSON(file, value) {
+  const tmp = file + "." + randomUUID() + ".tmp";
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { encoding: "utf8", flag: "wx" });
+    fs.renameSync(tmp, file);
+  } finally {
+    try { fs.unlinkSync(tmp); } catch {}
+  }
+}
+
+// Only the short read / modify / replace step is serialized. Waiting and
+// running an external command never hold the lock. Reap a crashed writer's
+// unique marker, never a different process's newly acquired lock.
+export function locked(fn) {
+  const dir = stateFile + ".lock";
+  const marker = path.join(dir, randomUUID());
+  const until = Date.now() + 2500;
+  while (true) {
+    try {
+      fs.mkdirSync(dir);
+      try { fs.writeFileSync(marker, "", { flag: "wx" }); }
+      catch (err) { try { fs.rmdirSync(dir); } catch {} throw err; }
+      break;
+    } catch (err) {
+      if (err.code !== "EEXIST" || Date.now() > until) throw err;
+      try {
+        const entries = fs.readdirSync(dir);
+        if (Date.now() - fs.statSync(dir).mtimeMs > 15000) {
+          if (entries.length === 1 && /^[a-f0-9-]{36}$/i.test(entries[0])) {
+            fs.unlinkSync(path.join(dir, entries[0]));
+          }
+          fs.rmdirSync(dir);
+        }
+      } catch {}
+      Atomics.wait(pause, 0, 0, 15);
+    }
+  }
+  try { return fn(); }
+  finally {
+    try { fs.unlinkSync(marker); fs.rmdirSync(dir); } catch {}
+  }
+}
+
+export function readState() {
+  let state;
+  try { state = readJSON(stateFile); }
+  catch (e) {
+    if (e.code === "ENOENT") return { sessions: {} };
+    throw e; // Never reset a corrupt counter and silently bypass maxLoops.
+  }
+  if (!state?.sessions || typeof state.sessions !== "object" || Array.isArray(state.sessions)) {
+    throw new Error("Invalid state");
+  }
+  return state;
+}
+function update(id, fn) {
+  if (!id || id === "__proto__" || id === "constructor" || id === "prototype") return null;
+  return locked(() => {
+    const state = readState();
+    const s = Object.hasOwn(state.sessions, id) ? state.sessions[id] : { count: 0 };
+    const result = fn(s);
+    if (result === undefined) return null;
+    state.sessions[id] = s;
+    atomicJSON(stateFile, state);
+    return result;
+  });
+}
+
+function digest(value) {
+  return createHash("sha256").update(String(value)).digest("hex");
+}
+function phrase(cfg, id) {
+  return String(cfg.threads[id].stopPhrase || cfg.stopPhrase || "").trim();
+}
+function limited(s, thread) {
+  const max = Number(thread.maxLoops ?? 0);
+  const count = Number(s.count ?? 0);
+  return !Number.isSafeInteger(max) || max < 0 || !Number.isSafeInteger(count)
+    || count < 0 || (max > 0 && count >= max);
+}
+function bounded(value, fallback, min, max) {
+  const n = Number(value ?? fallback);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+}
+export function delay(cfg, s, standby = false) {
+  const elapsed = (Date.now() - (s.lastStopAt || 0)) / 1000;
+  const fast = !standby && elapsed < bounded(cfg.minTurnSeconds, 25, 0, 300);
+  const streak = fast ? Math.min(5, (Number(s.fastStreak) || 0) + 1) : 0;
+  const base = bounded(cfg.delaySeconds, 4, 0, 600);
+  const wait = standby ? bounded(cfg.cruiseSleepSeconds, 900, 1, 86400)
+    : Math.max(base, [0, 15, 30, 60, 90, 90][streak]);
+  return { wait, streak };
+}
+
+// Keep decisions local and explainable. Only stable terminal wording counts;
+// a completion of a subtask, future tense or open next step is insufficient.
+function wording(message) {
+  const plain = String(message || "").normalize("NFKC").replace(/```[\s\S]*?```/g, " ")
+    .replace(/^[ \t]*>.*$/gm, "").replace(/[*_＃#]/g, "").trim().toLowerCase();
+  const tail = plain.slice(-1000).replace(/[.。!！\s]+$/u, "");
+  const input = /(?:请(?:你|您)?(?:先|提供|确认|选择|授权|输入|上传|登录|扫码|补充|回复|决定|批准|告诉我)|需要(?:你|您|用户)(?:先|提供|确认|选择|授权|输入|上传|登录|扫码|补充|回复|决定|批准)|等待(?:你|您|用户)(?:的)?(?:确认|输入|授权|回复|选择|登录|批准)|(?:是否|要不要|可以)继续[?？]|(?:could|can|would) you (?:please )?(?:provide|confirm|approve|choose|sign in|upload|clarify)|(?:i need (?:you to|your (?:input|approval|permission|confirmation))|waiting for (?:your|user) (?:input|approval|confirmation)|please (?:confirm|approve|provide|choose|sign in|upload|clarify))|(?:请|待)用户操作|(?:確認|入力|承認)してください|(?:necesito (?:tu|su) (?:confirmación|autorización)|por favor,? (?:confirma|elige|proporciona))|(?:veuillez|merci de) (?:confirmer|choisir|fournir)|bitte (?:bestätigen|wählen)|(?:подтвердите|требуется подтверждение)|يرجى (?:تأكيد|اختيار|تقديم))/iu;
+  if (input.test(tail) && !/(?:无需(?:你|您|用户)|不需要(?:你|您|用户)|no (?:user )?(?:input|approval) (?:is )?required)/iu.test(tail)) return "needs_input";
+  const open = /(?:未完成|还(?:没|需|剩|有)|尚未|待完成|接下来|下一步|正在|继续(?:处理|执行|推进|尝试)|进行中|暂时|仍(?:需|在|有)|部分完成|以后再|剩余|未解决|无法完成|未能完成|剩下|待处理|\b(?:not|never|still|remaining|pending|in progress|next steps?|partially|incomplete|ongoing|blocked|to do|todo|continue|will (?:finish|complete))\b|ません|未完了|sin terminar|pendiente|en cours|noch offen|не заверш)/iu;
+  if (open.test(tail)) return "";
+  const end = /(?:^|[\n。.!！:：]\s*)(?:已(?:经)?(?:全部|完全)?(?:完成|搞定|处理完毕|办妥|修复完毕)|(?:全部|所有)(?:任务|工作|事项|要求)?(?:均|都)?已?(?:完成|处理完毕|做完)|(?:任务|工作|本次任务|您的请求|你的请求)(?:已经|已)?(?:全部|完全)?(?:完成|结束)|(?:all (?:requested )?(?:tasks|work|steps) (?:are |have been )?(?:done|complete|completed|finished)|(?:the )?(?:task|request|work) (?:is |has been )?(?:complete|completed|done|finished)|all done|done|no further action (?:is )?required)|(?:すべての)?(?:作業|タスク)(?:が|は)?完了しました|(?:tarea|trabajo) (?:completad[ao]|terminad[ao])|(?:tâche terminée|travail terminé|tout est terminé)|(?:aufgabe abgeschlossen|alles erledigt)|(?:задача выполнена|всё готово)|(?:تم إنجاز المهمة|اكتملت المهمة)|(?:작업이 완료되었습니다|모두 완료했습니다))$/iu;
+  const clear = /^(?:(?:本次|全部|所有)(?:任务|工作|要求|事项)(?:均|都)?已(?:全部)?完成|任务已全部完成|all (?:requested )?(?:tasks|work) (?:are |have been )?(?:done|complete|completed|finished))[。.!！,\n，:：\s]/iu;
+  return end.test(tail) || clear.test(plain) ? "completed" : "";
+}
+
+// Keep a short non-reversible similarity sketch, not replies or snippets.
+// Round labels and clock times can change even when no work was performed.
+function signature(message) {
+  const clean = String(message || "").normalize("NFKC").toLowerCase()
+    .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, " ")
+    .replace(/第\s*\d+\s*[轮次]|(?:attempt|round|retry|try)\s*#?\s*\d+/giu, " ")
+    .replace(/[\p{P}\p{Z}\s]+/gu, "").slice(-3000);
+  const bins = Array(64).fill(0);
+  for (let i = 0; i < clean.length; i += 2) {
+    const hash = createHash("sha256").update(clean.slice(i, i + 4)).digest();
+    for (let j = 0; j < bins.length; j++) bins[j] += (hash[j >> 3] & (1 << (j & 7))) ? 1 : -1;
+  }
+  return { sketch: bins.map(n => n > 0 ? "1" : "0").join(""), size: clean.length,
+    stalled: /(?:没有(?:任何|新的?)?进展|暂无进展|仍无进展|毫无进展|原地踏步|无新进展|依然卡住|仍然卡住|no (?:new |further )?progress|still stuck|no changes? (?:made|yet)|sin avances|aucun progrès|進展なし|нет прогресса|kein fortschritt)/iu.test(String(message || "")) };
+}
+
+function assessProgress(s, row, observation, message) {
+  if (s.observation === observation) return;
+  s.observation = observation;
+  const last = s.similarity;
+  const next = signature(message);
+  const distance = last ? [...next.sketch].filter((x, i) => x !== last.sketch[i]).length : 64;
+  const close = last && (distance === 0 || (next.size >= 16 && distance <= 10
+    && Math.min(last.size, next.size) >= .75 * Math.max(last.size, next.size)));
+  const advanced = row.hasProgress === true && (!row.lastProgressAt || Number(row.lastProgressAt) > (s.progressAt || 0));
+  s.progressAt = Math.max(Number(row.lastProgressAt || 0), Number(s.progressAt || 0));
+  if (advanced) {
+    s.similarity = null;
+    s.stallCount = s.similarCount = 0;
+    return;
+  }
+  s.similarCount = close || (last?.stalled && next.stalled) ? (s.similarCount || 0) + 1 : 1;
+  s.stallCount = s.similarCount > 1 || next.stalled ? s.similarCount : 0;
+  s.similarity = next;
+}
+
+function clearPause(s) {
+  s.pauseReason = "";
+  s.pauseAt = s.pauseUntil = 0;
+  delete s.pauseTurn;
+  delete s.quotaKey;
+  delete s.cliQuota;
+}
+function setPause(s, id, reason, turn, key, until = 0, quotaKey = "") {
+  if (s.pauseReason === reason && s.pauseTurn === turn && s.pauseUntil === until && !s.pending) return;
+  if (s.pending?.sending && s.pending.expires > Date.now()) return;
+  delete s.pending;
+  s.pauseReason = reason;
+  s.pauseAt = Date.now();
+  s.pauseUntil = until;
+  s.pauseTurn = turn;
+  s.resumeKey = key;
+  s.lastAction = reason;
+  if (quotaKey) s.quotaKey = quotaKey;
+  log("PAUSE_" + reason.toUpperCase(), id);
+  return null;
+}
+
+export function tail(id) {
+  const res = spawnSync("python", [path.join(hooks, "ralph-helper.py"), "tail", id], {
+    windowsHide: true, encoding: "utf8", timeout: 5000, maxBuffer: 2 * 1024 * 1024,
+  });
+  if (res.status !== 0 || !res.stdout) return null;
+  try {
+    const row = JSON.parse(res.stdout);
+    return row?.id === id ? row : null;
+  } catch { return null; }
+}
+
+function check(s, cfg, id, row, turn, message, source) {
+  const t = cfg.threads[id];
+  const key = String(t.resumeKey || "");
+  const previous = s.pauseReason && s.pauseTurn === turn;
+  const manual = !!previous && !!key && key !== (s.resumeKey || "");
+  const stop = phrase(cfg, id);
+  const until = Number(row.quotaResetAt || 0);
+  const reset = Number.isSafeInteger(until) && until >= 1000000000000 ? until : 0;
+  const quotaKey = digest(turn + "|" + reset);
+  const pause = (reason, when = 0, quota = "") => ({ reason, when, quota, key });
+  if (!row.id || !turn || row.lastTurnId !== turn) return { skip: true };
+  if (row.status === "aborted") return pause("interrupted");
+  // The parent may have exited after handing a command to the CLI and
+  // before the result was persisted. Do not blindly replay an uncertain send.
+  if (s.pending?.sending && s.pending.turn === turn && s.pending.expires <= Date.now())
+    return pause("queue_failed");
+  if (row.stopPhraseHit || (stop && message.includes(stop))) return pause("stop_phrase");
+  if (limited(s, t)) return pause("max_loops");
+  if (row.approvalRequired === true) return pause("needs_input");
+  if (row.queued || row.queueUnknown || row.status === "unknown") return { skip: true };
+  const hookRunning = source === "hook" && row.status === "running";
+  if (row.status === "running" && !hookRunning) return { skip: true };
+  if (previous && s.pauseReason === "queue_failed" && !manual) return pause("queue_failed");
+  if (row.quotaLimited === true || (previous && s.pauseReason === "quota")) {
+    const observed = row.quotaLimited === true && !(previous && s.cliQuota);
+    const deadline = Math.max(observed ? reset : 0,
+      previous && s.pauseReason === "quota" ? Number(s.pauseUntil || 0) : 0);
+    const occurrence = observed ? quotaKey : s.quotaKey;
+    if (occurrence && s.recoveredQuota === occurrence) return { skip: true };
+    if ((deadline && deadline > Date.now()) || (!deadline && !manual)) return pause("quota", deadline, occurrence);
+    if (source === "hook" || row.status === "running") return { skip: true };
+    return { recover: true, quotaKey: occurrence, manual, key };
+  }
+  if (!hookRunning && (row.status !== "idle" || row.lastEventType !== "task_complete")) return { skip: true };
+  // A successful manual retry may leave the previous terminal record visible
+  // until Codex writes task_started. Do not re-apply its pause on every poll.
+  if (!previous && s.lastTurnId === turn && s.event === digest(message)) return { skip: true };
+  if (previous && !manual && ["completed","stalled","needs_input","queue_failed"].includes(s.pauseReason)) {
+    return pause(s.pauseReason);
+  }
+  if (!manual) {
+    const label = wording(message);
+    if (label === "needs_input" || (label === "completed" && cfg.autoComplete !== false)) return pause(label);
+  }
+  return { key, manual };
+}
+
+// Evaluate hard stops immediately, even during the daemon's grace period.
+// Only reserve() advances the repetition counter, once per new observation.
+export function observe(id, row, runId) {
+  if (!row?.lastTurnId) return false;
+  const turn = row.lastTurnId;
+  const preview = readConfig();
+  if (!enabled(preview, id, runId)) return false;
+  const before = readState().sessions[id] || {};
+  const reason = check(before, preview, id, row, turn, row.lastAssistantMessage || "", "daemon");
+  const newTurn = before.pauseReason && before.pauseTurn !== turn;
+  if (reason.reason === before.pauseReason && before.pauseTurn === turn
+      && (reason.when || 0) === before.pauseUntil && !before.pending && !reason.manual) return false;
+  if (reason.reason || newTurn) {
+    update(id, s => {
+      const cfg = readConfig();
+      if (!enabled(cfg, id, runId)) return;
+      const decision = check(s, cfg, id, row, turn, row.lastAssistantMessage || "", "daemon");
+      if (decision.reason) return setPause(s, id, decision.reason, turn, decision.key, decision.when, decision.quota);
+      if (s.pauseReason && s.pauseTurn !== turn) {
+        clearPause(s);
+        s.similarity = null;
+        s.similarCount = s.stallCount = 0;
+        return null;
+      }
+    });
+  }
+  return !(reason.reason || reason.skip || (before.lastTurnId === turn && !reason.manual && !reason.recover));
+}
+
+export function reserve(id, turn, message, active, source, runId, observed, row) {
+  if (!row || !turn || row.lastTurnId !== turn) return null;
+  return update(id, s => {
+    const cfg = readConfig();
+    if (!enabled(cfg, id, runId)) return;
+    const gate = check(s, cfg, id, row, turn, message, source);
+    if (gate.reason) return setPause(s, id, gate.reason, turn, gate.key, gate.when, gate.quota);
+    if (gate.skip) return;
+    const event = digest(message);
+    const sameTurn = s.lastTurnId === turn;
+    const previousBlock = String(s.lastAction || "").startsWith("stop_block");
+    const followup = source === "hook" && active && previousBlock && s.event !== event;
+    if (s.pending?.sending && s.pending.expires > Date.now()) return;
+    if (s.pending && s.pending.expires > Date.now() && s.pending.runId === runId) {
+      if (s.pending.sending || source !== "hook" || turn === s.pending.turn) return;
+    }
+    if (sameTurn && !followup && !gate.manual && !gate.recover) return;
+    if (s.pauseReason && (s.pauseTurn !== turn || gate.manual || gate.recover)) {
+      clearPause(s);
+      s.similarity = null;
+      s.stallCount = s.similarCount = 0;
+    }
+    const observation = digest(turn + "|" + event);
+    if (!gate.manual && !gate.recover) {
+      assessProgress(s, row, observation, message);
+      if (s.stallCount >= Math.floor(bounded(cfg.stallLimit, 3, 2, 100))) {
+        return setPause(s, id, "stalled", turn, gate.key);
+      }
+    }
+    const { wait, streak } = observed || delay(cfg, s, message.includes("[巡航待机]"));
+    const inline = active && previousBlock && sameTurn ? (s.activeBlockStreak || 0) : 0;
+    const useRelay = cfg.mode === "queue_relay" || wait > 65 ||
+      (cfg.mode !== "stop_block" && inline >= bounded(cfg.maxInlineBlocks, 3, 0, 1000));
+    const kind = source === "daemon" ? "daemon" : useRelay ? "relay" : "inline";
+    const milliseconds = kind === "daemon" ? 0 : Math.max(kind === "relay" ? 3000 : 0, wait * 1000);
+    s.pending = { token: randomUUID(), runId, turn, event, stop: digest(phrase(cfg, id)), kind, streak, inline,
+      due: Date.now() + milliseconds, expires: Date.now() + milliseconds + 30000,
+      manual: !!gate.manual, resumeKey: gate.key, recover: !!gate.recover, quotaKey: gate.quotaKey || "" };
+    return s.pending;
+  });
+}
+export function cancel(id, token) {
+  update(id, s => {
+    if (s.pending?.token !== token) return;
+    delete s.pending;
+    return null;
+  });
+}
+
+export async function waitForSlot(id, token) {
+  while (true) {
+    const p = readState().sessions[id]?.pending;
+    if (!p || p.token !== token || p.sending) return false;
+    if (!enabled(readConfig(), id, p.runId) || p.expires <= Date.now()) {
+      cancel(id, token);
+      log("CANCELLED", id);
+      return false;
+    }
+    if (p.due <= Date.now()) return true;
+    await sleep(Math.min(500, Math.max(1, p.due - Date.now())));
+  }
+}
+
+function resolveExe(cfg) {
+  if (cfg.codexExe && path.isAbsolute(cfg.codexExe) && fs.existsSync(cfg.codexExe)) return cfg.codexExe;
+  if (process.platform !== "win32") return "codex";
+  const local = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const root = path.join(local, "OpenAI", "Codex", "bin");
+  try {
+    const bins = fs.readdirSync(root).map(d => path.join(root, d, "codex.exe"))
+      .filter(exe => fs.existsSync(exe)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+    if (bins.length) return bins[0];
+  } catch {}
+  return "codex.exe";
+}
+
+function success(s, p) {
+  clearPause(s);
+  s.resumeKey = p.resumeKey;
+  if (p.recover) s.recoveredQuota = p.quotaKey;
+  s.count = Number(s.count || 0) + 1;
+  s.lastStopAt = Date.now();
+  s.lastTurnId = p.turn;
+  s.event = p.event;
+  s.fastStreak = p.streak;
+  s.activeBlockStreak = p.kind === "inline" ? p.inline + 1 : 0;
+  s.lastAction = p.kind === "inline" ? "stop_block" : p.kind === "relay" ? "queue_relay" : "queue_sent";
+  delete s.retryAt;
+  delete s.retryTurn;
+  delete s.pending;
+}
+
+function cliQuota(stderr, stdout) {
+  for (const text of [stderr, stdout]) {
+    if (!text) continue;
+    for (const line of String(text).split(/\r?\n/u)) {
+      try {
+        const body = JSON.parse(line);
+        const err = body?.error || body;
+        if (![err?.type, err?.code, err?.codex_error_info].some(x =>
+          ["usage_limit_reached", "usage_limit_exceeded", "spend_limit_reached", "gatewaySpendLimitExceeded"].includes(x))) continue;
+        const epoch = Number(err.resets_at || err.reset_at || 0);
+        return Number.isSafeInteger(epoch) && epoch >= 1000000000 ? (epoch < 1e12 ? epoch * 1000 : epoch) : 0;
+      } catch {}
+    }
+  }
+  return null;
+}
+
+export function dispatch(id, token, kind) {
+  // Re-read local evidence after the wait. A newer user turn, abort, queued
+  // message or failure to inspect the session cancels this reservation.
+  const row = tail(id);
+  const job = update(id, s => {
+    const p = s.pending;
+    if (!p || p.token !== token || p.kind !== kind || p.sending || p.due > Date.now()) return;
+    const cfg = readConfig();
+    if (!enabled(cfg, id, p.runId) || p.expires <= Date.now() || digest(phrase(cfg, id)) !== p.stop
+        || !row || row.lastTurnId !== p.turn || String(cfg.threads[id].resumeKey || "") !== p.resumeKey) {
+      delete s.pending;
+      return null;
+    }
+    const gate = check(s, cfg, id, row, p.turn, row.lastAssistantMessage || "", kind === "inline" ? "hook" : "daemon");
+    const bypass = p.manual && !row.approvalRequired && ["completed","needs_input","stalled"].includes(gate.reason);
+    const confirmedQuota = p.recover && p.manual && gate.reason === "quota" && !gate.when;
+    if (gate.reason && !bypass && !confirmedQuota)
+      return setPause(s, id, gate.reason, p.turn, gate.key, gate.when, gate.quota);
+    if (gate.skip || (gate.recover && !p.recover)) {
+      delete s.pending;
+      return null;
+    }
+    const t = cfg.threads[id];
+    const custom = !t.useDefaultPrompt && String(t.prompt || "").trim();
+    const prompt = custom || String(cfg.defaultPrompt || "").trim();
+    if (!prompt) return setPause(s, id, "queue_failed", p.turn, p.resumeKey);
+    if (kind === "inline") success(s, p);
+    else { p.sending = true; p.expires = Date.now() + 90000; }
+    return { prompt, cfg, runId: p.runId, resume: kind === "relay" || p.recover || p.manual };
+  });
+  if (!job) return null;
+  if (kind === "inline") {
+    log("BLOCK_CONTINUE", id);
+    return { decision: "block", reason: job.prompt };
+  }
+  const exe = resolveExe(job.cfg);
+  const args = ["queue", "--thread", id];
+  if (job.prompt.startsWith("-")) args.push("--message=" + job.prompt);
+  else args.push("--message", job.prompt);
+  if (job.resume) args.push("--resume");
+  if (!enabled(readConfig(), id, job.runId)) { cancel(id, token); return null; }
+  const res = spawnSync(exe, args, { windowsHide: true, timeout: 60000, encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1024 * 1024 });
+  const ok = res.status === 0 && !res.error;
+  update(id, s => {
+    const p = s.pending;
+    if (!p || p.token !== token) return;
+    if (ok) success(s, p);
+    else {
+      delete s.pending;
+      const until = cliQuota(res.stderr, res.stdout);
+      // A failed or ambiguous call never consumes a round or retries on a timer.
+      if (until !== null) {
+        const next = until > Date.now() ? until : 0;
+        const result = setPause(s, id, "quota", p.turn, p.resumeKey, next, digest(p.turn + "|cli|" + next));
+        s.cliQuota = true;
+        return result;
+      }
+      return setPause(s, id, "queue_failed", p.turn, p.resumeKey);
+    }
+    return null;
+  });
+  log(ok ? "QUEUE_CONTINUE" : "QUEUE_FAILED", id, "code=" + (res.error?.code || res.status));
+  return null;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === relayFile) {
+  const [id, token] = process.argv.slice(2);
+  try {
+    if (id && token && await waitForSlot(id, token)) dispatch(id, token, "relay");
+  } catch { log("RELAY_ERROR", id); process.exitCode = 1; }
+}

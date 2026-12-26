@@ -1,0 +1,495 @@
+"""Read-only Codex inventory. Only our private, disposable offset index is written."""
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import sys
+import tempfile
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
+
+CODEX_HOME = Path(__file__).resolve().parent.parent
+INDEX_FILE = CODEX_HOME / "session_index.jsonl"
+CONFIG_FILE = CODEX_HOME / "ralph-loop-config.json"
+STATE_FILE = CODEX_HOME / "hooks" / "ralph-state.json"
+CACHE_FILE = CODEX_HOME / "hooks" / ".ralph-tail-cache-v1.json"
+MAX_SCAN = 8 * 1024 * 1024
+MAX_LINE = 2 * 1024 * 1024
+TOKEN_FIELDS = {"total_tokens": "totalTokens", "input_tokens": "inputTokens",
+                "cached_input_tokens": "cachedInputTokens", "output_tokens": "outputTokens",
+                "reasoning_output_tokens": "reasoningOutputTokens"}
+
+
+def database(prefix):
+    choices = []
+    for item in CODEX_HOME.glob(prefix + "_*.sqlite"):
+        version = item.stem[len(prefix) + 1:]
+        if version.isdigit() and item.is_file():
+            choices.append((int(version), item))
+    return max(choices)[1] if choices else None
+
+
+def connect_readonly(file):
+    return sqlite3.connect(file.as_uri() + "?mode=ro", uri=True, timeout=2)
+
+
+def read_json(file):
+    try:
+        with file.open(encoding="utf-8-sig") as stream:
+            data = json.load(stream)
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def load_index_names():
+    names = {}
+    try:
+        with INDEX_FILE.open(encoding="utf-8-sig") as stream:
+            for line in stream:
+                try:
+                    obj = json.loads(line)
+                    if isinstance(obj, dict) and obj.get("id") and obj.get("thread_name"):
+                        names[obj["id"]] = obj["thread_name"]
+                except ValueError:
+                    continue
+    except (OSError, UnicodeError):
+        pass
+    return names
+
+
+def turn_id(payload):
+    attr = payload.get("turn_attribution")
+    attr = attr if isinstance(attr, dict) else {}
+    return str(payload.get("turn_id") or payload.get("root_turn_id")
+               or attr.get("turn_id") or attr.get("root_turn_id") or "")
+
+
+def as_dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def count(value):
+    return value if type(value) is int and 0 <= value <= 2**63 - 1 else None
+
+
+def epoch_ms(value):
+    try:
+        if isinstance(value, str) and not value.isdecimal():
+            t = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if t.tzinfo is None:
+                return 0
+            value = t.timestamp()
+        if isinstance(value, bool):
+            return 0
+        value = int(value) if isinstance(value, str) else value
+        n = int(value if value >= 100_000_000_000 else value * 1000)
+        return n if 0 < n < 253402300800000 else 0
+    except (ValueError, OverflowError, TypeError, OSError):
+        return 0
+
+
+def tokens(snapshot):
+    # Cached input and reasoning output are subsets, not additional charges.
+    result = {name: count(snapshot.get(key)) for key, name in TOKEN_FIELDS.items()}
+    if result["totalTokens"] is None and None not in (result["inputTokens"], result["outputTokens"]):
+        result["totalTokens"] = count(result["inputTokens"] + result["outputTokens"])
+    return result
+
+
+def exhausted_reset(rates):
+    exhausted = []
+    for key in ("primary", "secondary"):
+        window = as_dict(rates.get(key))
+        pct = window.get("used_percent")
+        if type(pct) in (float, int) and pct >= 100:
+            exhausted.append(epoch_ms(window.get("resets_at")))
+    # If both windows are exhausted, neither can be ignored.
+    return max(exhausted) if exhausted and all(exhausted) else 0
+
+
+def quota_error(payload, stamp):
+    """Only explicit errors qualify. A 429, a chat message or a full gauge alone does not."""
+    parts = [payload]
+    codes, messages, resets = [], [], []
+    observed_at = epoch_ms(stamp)
+    for part in parts:
+        for key in ("code", "type", "error_code", "codex_error_info", "codexErrorInfo", "error", "details", "data"):
+            value = part.get(key)
+            if isinstance(value, dict) and len(parts) < 12:
+                parts.append(value)
+                if key in ("codex_error_info", "codexErrorInfo"):
+                    codes.extend(value.keys())
+                    parts.extend(v for v in list(value.values())[:2] if isinstance(v, dict))
+            elif isinstance(value, str):
+                codes.append(value)
+        if isinstance(part.get("message"), str):
+            text = part["message"].strip()
+            messages.append(text)
+            # Some CLI releases wrap the provider error as a JSON string.
+            if len(parts) < 12 and text.startswith("{") and len(text) < 65536:
+                try:
+                    parts.append(as_dict(json.loads(text)))
+                except (ValueError, RecursionError):
+                    pass
+        for key in ("resets_at", "reset_at", "resetsAt", "resetAt", "reset_at_ms", "resets_at_ms"):
+            resets.append(epoch_ms(part.get(key)))
+        seconds = count(part.get("resets_in_seconds"))
+        if observed_at and seconds and seconds <= 366 * 86400:
+            resets.append(observed_at + seconds * 1000)
+        resets.append(exhausted_reset(as_dict(part.get("rate_limits"))))
+    normalized = {re.sub("[_-]", "", s.lower()) for s in codes}
+    if normalized & {"usagelimitexceeded", "usagelimitreached", "usagelimit", "quotaexceeded",
+                     "insufficientquota", "usagequotaexceeded", "creditsexhausted", "creditbalanceexhausted"}:
+        return "usage_limit", max(resets)
+    if any(re.search(r"\b(?:you(?:'ve| have) hit your usage limit|usage limit (?:reached|exceeded)|"
+                     r"exceeded your current quota)\b|(?:已达到|已超出)(?:你的|您的)?(?:用量|使用量)上限", m, re.I)
+           for m in messages):
+        return "usage_limit", max(resets)
+    return "", 0
+
+
+def progress(payload):
+    kind = payload.get("type")
+    item = as_dict(payload.get("item")) if kind == "item_completed" else payload
+    key = str(item.get("type", "")).replace("_", "").lower()
+    if key not in {"commandexecution", "filechange", "mcptoolcall", "websearch", "imageview",
+                   "functioncalloutput", "customtoolcalloutput", "execcommandend", "patchapplyend",
+                   "mcptoolcallend", "websearchend", "dynamictoolcalloutput"}:
+        return False
+    if item.get("success") is False or item.get("error") or item.get("exit_code") not in (None, 0):
+        return False
+    if str(item.get("status") or "").lower() in ("failed", "declined", "cancelled", "canceled", "error", "in_progress"):
+        return False
+    if key.endswith("output"):
+        output = item.get("output")
+        if not output or as_dict(output).get("error") or as_dict(output).get("success") is False:
+            return False
+        if isinstance(output, str) and re.search(r'^(?:error:|failed:)|"exit_code"\s*:\s*[1-9]', output[:512], re.I):
+            return False
+    return True
+
+
+def empty_turn():
+    return dict(status="unknown", lastTurnId="", lastEventType="", lastEventTime="",
+                lastAssistantMessage="", stopPhraseHit=False, standby=False, messageDigest="",
+                hasProgress=False, lastProgressAt=0, approvalRequired=False,
+                quotaLimited=False, quotaReason="", quotaResetAt=0)
+
+
+def summarize(records, phrase):
+    result = dict(empty_turn(), **tokens({}), lastTokens=None)
+    offsets = {}
+    window_reset = 0
+    current = ""
+    for pos, obj in records:
+        payload = as_dict(obj.get("payload"))
+        kind = payload.get("type")
+        if not isinstance(kind, str):
+            continue
+        tid = turn_id(payload)
+        stamp = str(obj.get("timestamp") or "")
+        if kind == "token_count":
+            info = as_dict(payload.get("info"))
+            cumulative = tokens(as_dict(info.get("total_token_usage")))
+            if cumulative["totalTokens"] is not None:
+                result.update(cumulative)
+                offsets["usage"] = pos
+            last = tokens(as_dict(info.get("last_token_usage")))["totalTokens"]
+            if last is not None:
+                result["lastTokens"] = last
+                offsets["delta"] = pos
+            if isinstance(payload.get("rate_limits"), dict):
+                window_reset = exhausted_reset(payload["rate_limits"])
+                offsets["limits"] = pos
+                if result["quotaLimited"] and not result["quotaResetAt"]:
+                    result["quotaResetAt"] = window_reset
+            continue
+        user = kind == "user_message" or kind == "message" and payload.get("role") == "user"
+        if kind == "task_started" or (user and result["status"] != "running"):
+            current = tid
+            result.update(empty_turn())
+            result.update(status="running", lastTurnId=tid, lastEventTime=stamp, lastEventType=kind)
+            offsets = {k: v for k, v in offsets.items() if k in ("usage", "delta")}
+            offsets["start"] = pos
+            window_reset = 0
+            continue
+        if current and tid and current != tid:
+            continue
+        if result["status"] == "aborted":
+            continue
+        if not current and tid:
+            current = tid
+        if kind == "turn_aborted":
+            result.update(status="aborted", lastTurnId=current, lastEventTime=stamp, lastEventType=kind,
+                          quotaLimited=False, quotaReason="", quotaResetAt=0, approvalRequired=False,
+                          lastAssistantMessage="", messageDigest="", stopPhraseHit=False, standby=False)
+            offsets["terminal"] = pos
+        elif kind in ("error", "turn_failed", "task_failed", "usage_limit_reached", "usage_limit_exceeded") or (
+                kind == "task_complete" and (payload.get("error") or payload.get("status") == "failed")):
+            reason, reset = quota_error(payload, stamp)
+            result.update(status="limited" if reason else "error", lastTurnId=current, lastEventTime=stamp,
+                          lastEventType=kind, quotaLimited=bool(reason), quotaReason=reason,
+                          quotaResetAt=(reset or window_reset) if reason else 0, approvalRequired=False,
+                          lastAssistantMessage="", messageDigest="", stopPhraseHit=False, standby=False)
+            offsets["terminal"] = pos
+        elif kind == "task_complete" and tid and result["status"] not in ("limited", "error"):
+            message = str(payload.get("last_agent_message") or payload.get("last_assistant_message") or "")
+            snippet = message if len(message) <= 3000 else message[:1499] + "…" + message[-1500:]
+            result.update(status="idle", lastTurnId=tid, lastEventTime=stamp, lastEventType=kind,
+                          lastAssistantMessage=snippet, stopPhraseHit=bool(phrase and phrase in message),
+                          standby="[巡航待机]" in message, approvalRequired=False,
+                          messageDigest=hashlib.sha256(message.encode("utf-8", "replace")).hexdigest() if message else "")
+            offsets["terminal"] = pos
+        elif result["status"] in ("running", "unknown"):
+            if kind in ("exec_approval_request", "apply_patch_approval_request", "request_user_input",
+                        "request_permissions", "approval_request"):
+                result["approvalRequired"] = True
+                offsets["approval"] = pos
+            else:
+                advanced = progress(payload)
+                if advanced or kind in ("approval_resolved", "user_input_response", "permissions_response"):
+                    result["approvalRequired"] = False
+                    offsets.pop("approval", None)
+                if advanced:
+                    result.update(hasProgress=True, lastProgressAt=epoch_ms(payload.get("completed_at_ms") or stamp))
+                    offsets["progress"] = pos
+    return result, offsets
+
+
+def decode_line(line):
+    if len(line) > MAX_LINE:
+        return {}
+    try:
+        obj = as_dict(json.loads(line))
+        return obj if obj.get("type") in (None, "event_msg", "response_item") else {}
+    except (ValueError, UnicodeError, RecursionError):
+        return {}
+
+
+def fingerprint(stream, size):
+    # Includes the old end so a truncate + rewrite is not mistaken for an append.
+    stream.seek(0)
+    head = stream.read(min(size, 192))
+    stream.seek(max(0, size - 192))
+    return hashlib.blake2s(head + stream.read(min(size, 192)), digest_size=12).hexdigest()
+
+
+def recent_records(stream, size):
+    """Scan backward in blocks until we have the latest turn AND cumulative snapshot."""
+    end, prefix = size, b""
+    minimum = max(0, size - MAX_SCAN)
+    records = []
+    found_start = found_usage = False
+    while end > minimum:
+        begin = max(minimum, end - 65536)
+        stream.seek(begin)
+        block = stream.read(end - begin)
+        # Avoid repeatedly joining megabytes of one image/tool result across blocks.
+        if len(prefix) > MAX_LINE:
+            split = block.rfind(b"\n")
+            if split < 0:
+                end = begin
+                continue
+            block = block[:split + 1]
+            prefix = b""
+        data = block + prefix
+        lines = data.split(b"\n")
+        prefix = lines.pop(0) if begin else b""
+        offset = begin + len(data) + 1
+        for raw in reversed(lines):
+            offset -= len(raw) + 1
+            obj = decode_line(raw) if raw else {}
+            p = as_dict(obj.get("payload"))
+            kind = p.get("type")
+            if not kind:
+                continue
+            if kind == "task_started":
+                found_start = True
+            if kind == "token_count" and as_dict(as_dict(p.get("info")).get("total_token_usage")):
+                found_usage = True
+            records.append((offset, obj))
+            if found_start and found_usage:
+                return reversed(records)
+        end = begin
+    return reversed(records)
+
+
+def read_records(stream, size, stat, old):
+    previous = count(old.get("size"))
+    marks = as_dict(old.get("offsets"))
+    if (previous is not None and previous <= size and size - previous <= MAX_SCAN
+            and (size != previous or old.get("mtime") == stat.st_mtime_ns)
+            and len(marks) <= 12 and all(count(x) is not None and x < previous for x in marks.values())
+            and fingerprint(stream, previous) == old.get("signature")):
+        records = []
+        for pos in sorted(set(marks.values())):
+            stream.seek(pos)
+            obj = decode_line(stream.readline(MAX_LINE + 1))
+            if not obj:
+                return recent_records(stream, size)
+            records.append((pos, obj))
+        stream.seek(previous)
+        while stream.tell() < size:
+            pos = stream.tell()
+            line = stream.readline(size - pos)
+            obj = decode_line(line)
+            if obj:
+                records.append((pos, obj))
+        return records
+    return recent_records(stream, size)
+
+
+def inspect_rollout_tail(rollout, stop_phrase="", cache=None):
+    result = dict(empty_turn(), **tokens({}), lastTokens=None, sizeMB=0.0)
+    if not rollout:
+        return result
+    try:
+        file = Path(rollout)
+        if not file.is_absolute():
+            file = CODEX_HOME / file
+        with file.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            size = stat.st_size
+            key = hashlib.blake2s(os.fsencode(file) + str(stat.st_ino).encode(), digest_size=16).hexdigest()
+            previous = as_dict(cache.get(key)) if cache is not None else {}
+            result, marks = summarize(read_records(stream, size, stat, previous), stop_phrase)
+            result["sizeMB"] = round(size / 1048576, 2)
+            stream.seek(max(0, size - 1))
+            if stream.read(1) == b"\n":
+                if cache is not None:
+                    cache[key] = dict(size=size, mtime=stat.st_mtime_ns, offsets=marks,
+                                      signature=fingerprint(stream, size))
+            else:
+                if cache is not None:
+                    cache.pop(key, None)
+                # Never dispatch from an old completion while a new record is half-written.
+                stream.seek(max(0, size - MAX_LINE))
+                last = stream.read(min(size, MAX_LINE)).rsplit(b"\n", 1)[-1]
+                if last.strip():
+                    try:
+                        json.loads(last)
+                    except (ValueError, UnicodeError, RecursionError):
+                        result.update(empty_turn())
+    except (OSError, ValueError, TypeError):
+        pass
+    return result
+
+
+def save_index(cache):
+    # Contains only hashed file keys, offsets, sizes, timestamps and fingerprints.
+    # Concurrent readers can race to replace it; a missed update costs only a rescan.
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=CACHE_FILE.parent, delete=False, mode="w", encoding="utf8") as out:
+            temp = Path(out.name)
+            json.dump(dict(list(cache.items())[-512:]), out, separators=(",", ":"))
+        temp.replace(CACHE_FILE)
+    except OSError:
+        pass
+    finally:
+        if temp:
+            try:
+                temp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def get_queued_threads():
+    db = database("queue")
+    if not db:
+        return set(), False
+    try:
+        with closing(connect_readonly(db)) as conn:
+            return {r[0] for r in conn.execute("SELECT DISTINCT thread_id FROM queued_items") if r[0]}, False
+    except sqlite3.Error:
+        return set(), True
+
+
+def thread_records(limit, selected, only):
+    db = database("state")
+    if not db:
+        return []
+    with closing(connect_readonly(db)) as conn:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(threads)")}
+        if not {"id", "rollout_path"}.issubset(cols):
+            raise RuntimeError("Unsupported threads table")
+        fields = ["id", "name", "title", "rollout_path", "updated_at", "cwd", "tokens_used"]
+        expressions = [col if col in cols else "NULL" for col in fields]
+        if "updated_at" not in cols and "updated_at_ms" in cols:
+            expressions[4] = "updated_at_ms / 1000"
+        sql = "SELECT " + ", ".join(expressions) + " FROM threads WHERE "
+        sql += "archived = 0" if "archived" in cols else "1"
+        if only is not None:
+            return conn.execute(sql + " AND id = ?", (only,)).fetchall()
+        rows = conn.execute(sql + " ORDER BY 5 DESC, id LIMIT ?", (limit,)).fetchall()
+        extra = sorted(selected.difference(r[0] for r in rows))
+        for i in range(0, len(extra), 400):
+            ids = extra[i:i + 400]
+            query = sql + " AND id IN (" + ",".join("?" for _ in ids) + ") ORDER BY 5 DESC, id"
+            rows.extend(conn.execute(query, ids).fetchall())
+        return rows
+
+
+def list_threads(limit=40, only=None, watch=False):
+    cfg = read_json(CONFIG_FILE)
+    threads = as_dict(cfg.get("threads"))
+    selected = {k for k, v in threads.items() if isinstance(v, dict) and v.get("enabled") is True}
+    records = thread_records(0 if watch else limit, selected, only)
+    if not records:
+        return []
+    names = {} if watch or only is not None else load_index_names()
+    sessions = as_dict(read_json(STATE_FILE).get("sessions"))
+    queued, unknown = get_queued_threads()
+    rows = []
+    cache = read_json(CACHE_FILE)
+    before = cache.copy()
+    for tid, name, title, rollout, updated, cwd, db_tokens in records:
+        thread = as_dict(threads.get(tid))
+        state = as_dict(sessions.get(tid))
+        display = str(names.get(tid) or name or "").strip()
+        if not display:
+            text = str(title or "").replace("\\n", " ").replace("\n", " ").strip()
+            display = text[:38] + ("..." if len(text) > 38 else "") if text else tid[:12]
+        phrase = str(thread.get("stopPhrase") or cfg.get("stopPhrase") or "").strip()
+        tail = inspect_rollout_tail(rollout, phrase, cache)
+        if tail["totalTokens"] is None and count(db_tokens):
+            tail["totalTokens"] = db_tokens
+        try:
+            stamp = int(updated or 0)
+            if stamp > 10**11:
+                stamp //= 1000
+            display_time = datetime.fromtimestamp(stamp).strftime("%m-%d %H:%M") if stamp else ""
+        except (TypeError, ValueError, OverflowError, OSError):
+            stamp, display_time = 0, ""
+        rows.append(dict(tail, id=tid, name=display, rolloutPath=rollout or "", cwd=cwd or "",
+                         updatedAt=stamp, updatedStr=display_time, enabled=tid in selected,
+                         queued=tid in queued, queueUnknown=unknown,
+                         loopCount=int(state.get("count") or 0), lastAction=str(state.get("lastAction") or ""),
+                         fastStreak=int(state.get("fastStreak") or 0),
+                         pauseReason=str(state.get("pauseReason") or ""), pauseUntil=count(state.get("pauseUntil")) or 0,
+                         pauseAt=count(state.get("pauseAt")) or 0, stallCount=count(state.get("stallCount")) or 0,
+                         resumeKey=str(state.get("resumeKey") or "")))
+        if watch:
+            for key in ("name", "rolloutPath", "cwd"):
+                rows[-1].pop(key, None)
+    if cache != before:
+        save_index(cache)
+    return rows
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "list"
+    if cmd == "list":
+        limit = max(1, int(sys.argv[2])) if len(sys.argv) > 2 else 40
+        print(json.dumps({"threads": list_threads(limit)}, ensure_ascii=False))
+    elif cmd == "watch":
+        print(json.dumps({"threads": list_threads(watch=True)}, ensure_ascii=False))
+    elif cmd == "tail" and len(sys.argv) > 2:
+        rows = list_threads(only=sys.argv[2])
+        print(json.dumps(rows[0] if rows else {}, ensure_ascii=False))
+    else:
+        raise SystemExit(2)

@@ -1,0 +1,283 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+
+namespace CodexRalphController
+{
+    internal sealed partial class Controller
+    {
+        bool sortByUsage;
+        string usageSignature;
+        static string T(string chinese, string english)
+        {
+            return Language.English ? english : chinese;
+        }
+
+        void WirePilot()
+        {
+            B("Lang").Content = T("EN", "中文");
+            Click("Lang", ToggleLanguage);
+            B("LoadOlder").Click += async (s, e) =>
+            {
+                if (refreshing || closing) return;
+                B("LoadOlder").IsEnabled = false;
+                int previous = listLimit;
+                listLimit += 40;
+                await Refresh(true);
+                if (readError) listLimit = previous;
+                if (!closing) B("LoadOlder").IsEnabled = true;
+            };
+            Click("ThreadUsage", () => N<RadioButton>("UsageTab").IsChecked = true);
+            Click("SortUsage", () => { sortByUsage = !sortByUsage; UpdateUsage(); });
+            Click("ResumeThread", ResumeThread);
+            N<RadioButton>("UsageTab").Checked += (s, e) =>
+            {
+                Show("LogPage", false);
+                Show("EditorPage", false);
+                Show("UsagePage", true);
+                UpdateUsage();
+            };
+            var smart = N<CheckBox>("SmartStop");
+            smart.IsChecked = cfg.autoComplete;
+            smart.Click += (s, e) =>
+            {
+                if (!Change(c => c.autoComplete = smart.IsChecked == true))
+                    smart.IsChecked = cfg.autoComplete;
+                else Note(cfg.autoComplete ? T("已开启完成判断", "Completion detection enabled") :
+                    T("已关闭完成判断，空转保护仍然生效", "Completion detection off. Stall protection stays on."));
+            };
+            SafetyHint();
+            Window.SizeChanged += (s, e) =>
+            {
+                bool compact = Window.ActualWidth < 1090;
+                Show("StatusPill", !compact);
+                foreach (string key in new[] {"ConfigTab", "LogsTab", "UsageTab"})
+                    N<RadioButton>(key).Width = compact ? 89 : 101;
+            };
+        }
+
+        void SafetyHint()
+        {
+            L("StallHint").Text = string.Format(T("连续 {0} 轮无进展暂停", "Pause after {0} stalled turns"), cfg.stallLimit);
+            L("StallHint").ToolTip = T("额度耗尽时会暂停。只有检测到重置时间，才会在重置后尝试恢复。",
+                "On a usage limit, Pilot waits for a reported reset time. Without one it stays paused.");
+        }
+
+        void ToggleLanguage()
+        {
+            if (Modal) return;
+            Language.Set(!Language.English);
+            B("Lang").Content = T("EN", "中文");
+            // Only refresh interface labels. User prompts, selections and drafts stay intact.
+            SetTheme(dark, false);
+            HideGuardNotice();
+            activeSignature = null;
+            usageSignature = null;
+            EditorMeta();
+            Header();
+            Status();
+            RenderRows();
+            UpdateUsage();
+            SafetyHint();
+            Hint();
+            B("Expand").ToolTip = large ? T("收起编辑区 (Esc)", "Collapse editor (Esc)") : T("展开编辑区", "Expand editor");
+            L("LogFooter").Text = T("最近 120 条记录，仅保存在本机。分享前请检查会话名称和内容。",
+                "The last 120 local entries. Check for sensitive details before sharing.");
+            try
+            {
+                Directory.CreateDirectory(home);
+                File.WriteAllText(Path.Combine(home, "ralph-language.txt"), Language.English ? "en" : "zh");
+            }
+            catch { Note(T("语言偏好未能保存", "Language preference could not be saved.")); }
+        }
+
+        static long ResetAt(ThreadRow r)
+        {
+            return Math.Max(r.pauseUntil, r.quotaResetAt);
+        }
+
+        static bool WaitingForQuota(ThreadRow r)
+        {
+            if (r.pauseReason == "queue_failed" && ResetAt(r) <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+                return false;
+            return r.quotaLimited || r.pauseReason == "quota" || r.status == "limited";
+        }
+
+        static string PauseLabel(ThreadRow r)
+        {
+            if (r.status == "aborted") return T("已中断", "Interrupted");
+            if (WaitingForQuota(r))
+            {
+                long time = ResetAt(r);
+                if (time <= 0 || time > 253402214400000L)
+                    return T("额度待恢复", "Quota paused");
+                if (time <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+                    return T("已到重置时间", "Reset due");
+                return T("额度重置 ", "Reset ") + DateTimeOffset.FromUnixTimeMilliseconds(time).LocalDateTime.ToString("MM-dd HH:mm");
+            }
+            if (r.approvalRequired) return T("等待确认", "Approval needed");
+            switch (r.pauseReason)
+            {
+                case "completed": return T("任务已完成", "Completed");
+                case "needs_input": return T("等待输入", "Needs input");
+                case "stalled": return T("无进展，已暂停", "Stalled");
+                case "max_loops": return T("已达轮数上限", "Turn limit");
+                case "stop_phrase": return T("已收到停止暗号", "Stop phrase");
+                case "queue_failed": return T("提交失败，已暂停", "Queue failed");
+                case "interrupted": return T("已中断", "Interrupted");
+                default: return "";
+            }
+        }
+
+        static bool CanResume(ThreadRow row)
+        {
+            if (row == null || row.queued || row.queueUnknown || row.approvalRequired ||
+                row.status == "running" || row.status == "aborted") return false;
+            if (WaitingForQuota(row)) return ResetAt(row) == 0;
+            return row.pauseReason == "completed" || row.pauseReason == "needs_input" ||
+                row.pauseReason == "stalled" || row.pauseReason == "queue_failed";
+        }
+
+        void ResumeThread()
+        {
+            var row = rows.FirstOrDefault(x => x.id == current);
+            if (!CanResume(row) || !ready || sending || !cfg.enabled || !Picked(current)) return;
+            if (NeedsSave(new[] { current })) { Note(T("请先保存指令", "Save the prompt first.")); return; }
+            if (WaitingForQuota(row) && MessageBox.Show(Window,
+                T("没有可用的重置时间。已确认额度恢复并重试一次吗？", "No reset time was reported. Has the quota reset? Retry once?"),
+                T("确认额度", "Check quota"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (Change(c => c.threads[current].resumeKey = Guid.NewGuid().ToString("N")))
+            {
+                B("ResumeThread").IsEnabled = false;
+                Note(T("已请求恢复，守护进程会重新检查当前对话", "Resume requested. The monitor will check this thread again."));
+            }
+        }
+
+        static string Count(long? n)
+        {
+            return n.HasValue ? n.Value.ToString("N0", CultureInfo.InvariantCulture) : "—";
+        }
+        static string Compact(long? n)
+        {
+            if (!n.HasValue || n.Value < 1000000) return Count(n);
+            return (n.Value / 1000000.0).ToString("0.##", CultureInfo.InvariantCulture) + "M";
+        }
+        static string UsageDetails(ThreadRow row)
+        {
+            return T("累计 Token   ", "Total tokens   ") + Count(row.totalTokens) + "\n" +
+                T("输入   ", "Input   ") + Count(row.inputTokens) + T("   ·   含缓存 ", "   ·   incl. cached ") + Count(row.cachedInputTokens) + "\n" +
+                T("输出   ", "Output   ") + Count(row.outputTokens) + T("   ·   含推理 ", "   ·   incl. reasoning ") + Count(row.reasoningOutputTokens) + "\n" +
+                T("最近一次   ", "Last call   ") + Count(row.lastTokens);
+        }
+
+        void UpdateThreadInfo(ThreadRow r)
+        {
+            Show("ThreadUsage", r != null);
+            Show("ResumeThread", false);
+            if (r == null) return;
+            B("ThreadUsage").Content = r.totalTokens.HasValue ? Compact(r.totalTokens) + " tokens" : T("暂无用量", "No usage data");
+            B("ThreadUsage").ToolTip = UsageDetails(r);
+            L("ThreadMeta").ToolTip = L("ThreadMeta").Text;
+            bool resume = cfg.enabled && Picked(r.id) && CanResume(r);
+            Show("ResumeThread", resume);
+            if (resume)
+            {
+                var key = cfg.threads[r.id].resumeKey;
+                B("ResumeThread").IsEnabled = ready && !sending && (string.IsNullOrEmpty(key) || r.resumeKey == key);
+            }
+            bool limit = WaitingForQuota(r);
+            if (limit || r.approvalRequired || (cfg.enabled && Picked(r.id)))
+            {
+                B("WakeOne").IsEnabled = false;
+                B("WakeOne").ToolTip = cfg.enabled && Picked(r.id) && string.IsNullOrEmpty(PauseLabel(r))
+                    ? T("已由守护接管，避免重复发送", "Already monitored. Stop monitoring before a manual wake.")
+                    : StateText(r);
+            }
+        }
+
+        static long? SumKnown(IEnumerable<ThreadRow> items, Func<ThreadRow, long?> selector)
+        {
+            var known = items.Select(selector).Where(x => x.HasValue && x.Value >= 0).ToList();
+            if (known.Count == 0) return null;
+            decimal sum = known.Sum(n => (decimal)n.Value);
+            return sum > long.MaxValue ? (long?)null : (long)sum;
+        }
+        void ShowMetric(string name, long? value)
+        {
+            L(name).Text = Compact(value);
+            L(name).ToolTip = Count(value);
+        }
+
+        void UpdateUsage()
+        {
+            if (N<RadioButton>("UsageTab").IsChecked != true) return;
+            var list = Filtered(false);
+            if (sortByUsage) list = list.OrderByDescending(r => r.totalTokens ?? -1).ToList();
+            var sig = (sortByUsage ? "s" : "t") + string.Join("|", list.Select(r =>
+                r.id + ":" + r.name + ":" + StateText(r) + ":" + UsageDetails(r)));
+            if (usageSignature == sig) return;
+            usageSignature = sig;
+            var box = N<StackPanel>("UsageRows");
+            var scroller = N<ScrollViewer>("UsageScroll");
+            double previous = scroller.VerticalOffset;
+            box.Children.Clear();
+            Show("NoUsage", list.Count == 0);
+            L("UsageSubtitle").Text = string.Format(T("当前列表中 {0} / {1} 个对话有用量记录", "Usage available for {0} of {1} visible threads"),
+                list.Count(r => r.totalTokens.HasValue), list.Count);
+            B("SortUsage").Content = sortByUsage ? T("按最近更新", "Most recent") : T("按用量排序", "Most tokens");
+            ShowMetric("TotalCount", SumKnown(list, r => r.totalTokens));
+            ShowMetric("InputCount", SumKnown(list, r => r.inputTokens));
+            ShowMetric("CachedCount", SumKnown(list, r => r.cachedInputTokens));
+            ShowMetric("OutputCount", SumKnown(list, r => r.outputTokens));
+            double max = list.Select(r => r.totalTokens ?? 0L).DefaultIfEmpty(0L).Max();
+            foreach (var item in list)
+            {
+                var row = item;
+                var wrap = new Border { Padding = new Thickness(12, 9, 12, 10), Cursor = Cursors.Hand,
+                    ToolTip = row.name + "\n" + UsageDetails(row), Focusable = true, CornerRadius = new CornerRadius(9),
+                    Background = Brushes.Transparent, Margin = new Thickness(0,1,0,1) };
+                AutomationProperties.SetName(wrap, row.name + " " + Count(row.totalTokens));
+                var grid = new Grid();
+                grid.ColumnDefinitions.Add(new ColumnDefinition());
+                foreach (int width in new[] {116,112,118}) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width) });
+                var title = new StackPanel { Margin = new Thickness(0,0,18,0) };
+                title.Children.Add(new TextBlock { Text = row.name, TextTrimming = TextTrimming.CharacterEllipsis, FontWeight = FontWeights.Medium });
+                var status = new TextBlock { Text = StateText(row), FontSize = 12, Margin = new Thickness(0,3,0,0) };
+                status.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+                title.Children.Add(status);
+                grid.Children.Add(title);
+                var counts = new[] {row.inputTokens, row.outputTokens, row.totalTokens};
+                for (int i=0;i<counts.Length;i++)
+                {
+                    var metric = new TextBlock { Text = Count(counts[i]), VerticalAlignment = VerticalAlignment.Center,
+                        HorizontalAlignment = HorizontalAlignment.Right, FontSize = 13, FontWeight = i==2 ? FontWeights.DemiBold : FontWeights.Normal };
+                    if (i!=2) metric.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+                    Grid.SetColumn(metric, i+1);
+                    grid.Children.Add(metric);
+                }
+                if (max>0 && row.totalTokens.GetValueOrDefault()>0)
+                {
+                    var bar = new Border { Width=Math.Max(3, 96*row.totalTokens.Value/max), Height=3,
+                        CornerRadius = new CornerRadius(2), HorizontalAlignment=HorizontalAlignment.Right, VerticalAlignment=VerticalAlignment.Bottom };
+                    bar.SetResourceReference(Border.BackgroundProperty, "Ink");
+                    Grid.SetColumn(bar,3);
+                    grid.Children.Add(bar);
+                }
+                wrap.MouseEnter += (s,e)=>wrap.SetResourceReference(Border.BackgroundProperty, "Wash");
+                wrap.MouseLeave += (s,e)=>wrap.Background=Brushes.Transparent;
+                wrap.MouseLeftButtonUp += (s,e)=>SelectThread(row.id);
+                wrap.KeyDown += (s,e)=>{ if(e.Key==Key.Enter || e.Key==Key.Space) {SelectThread(row.id); e.Handled=true;} };
+                wrap.Child=grid;
+                box.Children.Add(wrap);
+            }
+            scroller.ScrollToVerticalOffset(previous);
+        }
+    }
+}

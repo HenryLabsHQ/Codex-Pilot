@@ -1,0 +1,262 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Text;
+using System.Web.Script.Serialization;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using CodexRalphController;
+
+// Standalone STA regression suite. No login, daemon, polling, queue or visible window.
+internal static class PilotTests
+{
+    const string A = "offline-alpha", B = "offline-beta", C = "offline-gamma";
+    const string Prompt = "保留我的原文 / Original";
+    const string Draft = "待保存的指令\r\nKeep the draft, including 中文.";
+    static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+    static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
+    static string Home, Config, LanguageFile;
+
+    static void Check(bool condition, string reason)
+    {
+        if (!condition) throw new InvalidOperationException(reason);
+    }
+
+    static T Control<T>(Window window, string id) where T : class
+    {
+        var control = window.FindName(id) as T;
+        Check(control != null, "Missing control " + id);
+        return control;
+    }
+
+    // OnClick performs CheckBox/RadioButton's toggle before notifying Click handlers.
+    static void Click(Window window, string id)
+    {
+        var button = Control<ButtonBase>(window, id);
+        Check(button.IsEnabled && button.Visibility == Visibility.Visible, "Unavailable control " + id);
+        button.GetType().GetMethod("OnClick", BindingFlags.NonPublic | BindingFlags.Instance)
+            .Invoke(button, null);
+    }
+
+    static RalphConfig Read()
+    {
+        Check(!File.Exists(Path.Combine(Home, "hooks", "ralph-daemon.pid")), "A daemon was launched.");
+        return Json.Deserialize<RalphConfig>(File.ReadAllText(Config, Utf8));
+    }
+
+    static void Seed()
+    {
+        string root = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pilot-fixture-" + Guid.NewGuid().ToString("N"));
+        Check(!File.Exists(root) && !Directory.Exists(root), "Test directory already exists.");
+        Home = Path.Combine(root, ".codex");
+        Directory.CreateDirectory(Path.Combine(Home, "hooks"));
+        Config = Path.Combine(Home, "ralph-loop-config.json");
+        LanguageFile = Path.Combine(Home, "ralph-language.txt");
+        File.WriteAllText(LanguageFile, "zh", Utf8);
+        // Omit the new settings so this also covers upgrading a legacy configuration.
+        var settings = new {
+            enabled = true, mode = "hybrid", delaySeconds = 4, minTurnSeconds = 25,
+            defaultPrompt = "Default", maxInlineBlocks = 3,
+            presets = new[] { new { name = "原始模板", prompt = Prompt }, new { name = "Second", prompt = "Other" } },
+            threads = new Dictionary<string, object> {
+                { A, new { name = "Alpha", enabled = true, useDefaultPrompt = false, prompt = Prompt } },
+                { B, new { name = "Beta", enabled = false, useDefaultPrompt = true } },
+                { C, new { name = "Gamma", enabled = true, useDefaultPrompt = true } }
+            }
+        };
+        File.WriteAllText(Config, Json.Serialize(settings), Utf8);
+    }
+
+    static List<ThreadRow> Sample()
+    {
+        return new List<ThreadRow> {
+            new ThreadRow { id = A, name = "Alpha", enabled = true, status = "idle", updatedAt = 12,
+                totalTokens = 123456, inputTokens = 100000, cachedInputTokens = 70000,
+                outputTokens = 23456, reasoningOutputTokens = 712, lastTokens = 98 },
+            new ThreadRow { id = C, name = "Gamma", enabled = true, status = "idle", updatedAt = 10 },
+            new ThreadRow { id = B, name = "Beta", status = "idle", updatedAt = 8,
+                totalTokens = 1500000, inputTokens = 1400000, cachedInputTokens = 1200000,
+                outputTokens = 100000, reasoningOutputTokens = 1000, lastTokens = 423 }
+        };
+    }
+
+    static void LanguageAndDrafts()
+    {
+        var c = new Controller(Home, false);
+        var w = c.Window;
+        c.SetRows(Sample());
+        var field = Control<TextBox>(w, "Prompt");
+        var phrase = Control<TextBox>(w, "Phrase");
+        var picker = Control<ComboBox>(w, "Presets");
+        var smart = Control<CheckBox>(w, "SmartStop");
+        Check(!Read().enabled && Read().threads[A].enabled && !Read().threads[B].enabled, "Legacy startup was not paused.");
+        Check(field.Text == Prompt && smart.IsChecked == true && Read().stallLimit == 3, "Legacy defaults missing.");
+        Check(Control<TextBlock>(w, "GuardText").Text == "启动守护", "Chinese startup label missing.");
+        field.Text = Draft;
+        phrase.Text = "结束 / Done";
+        Control<TextBox>(w, "Loops").Text = "8";
+        picker.SelectedIndex = 1;
+        Click(w, "Lang");
+        Check(File.ReadAllText(LanguageFile).Trim() == "en" &&
+              Control<TextBlock>(w, "StallHint").Text.Contains("3") &&
+              Control<TextBlock>(w, "StallHint").Text.Contains("stall"), "English interface not applied.");
+        Check(field.Text == Draft && phrase.Text == "结束 / Done" && picker.SelectedIndex == 1 &&
+              Control<TextBox>(w, "Loops").Text == "8", "Language change reset a draft or selection.");
+        Click(w, "SmartStop");
+        var stored = Read();
+        Check(!stored.autoComplete && !stored.enabled && stored.stallLimit == 3, "Smart stop preference was not independent.");
+        Check(stored.threads[A].prompt == Prompt && stored.presets[0].name == "原始模板" &&
+              stored.presets[0].prompt == Prompt, "Language/settings changes wrote unsaved text.");
+        c.SelectThread(B);
+        c.SelectThread(A);
+        Check(field.Text == Draft, "Draft lost after changing language and thread.");
+        Click(w, "Lang");
+        Check(File.ReadAllText(LanguageFile).Trim() == "zh" && field.Text == Draft &&
+              Control<TextBlock>(w, "StallHint").Text.Contains("无进展"), "Chinese switch lost draft or labels.");
+        w.Close();
+        Check(!Read().enabled && Read().threads[A].prompt == Prompt, "Closing saved the draft or started monitoring.");
+        Console.WriteLine("PASS paused startup, language switches, draft retention, smart stop defaults and independent save");
+    }
+
+    static void Metric(Window w, string id, string exact)
+    {
+        var box = Control<TextBlock>(w, id);
+        Check(Convert.ToString(box.ToolTip) == exact, id + " expected " + exact + ", got " + box.ToolTip);
+    }
+
+    static void UsageOrder(Window w, params string[] expected)
+    {
+        var panel = Control<StackPanel>(w, "UsageRows");
+        Check(panel.Children.Count == expected.Length, "Unexpected number of visible usage rows.");
+        for (int i = 0; i < expected.Length; i++)
+        {
+            var row = (Border)panel.Children[i];
+            Check(AutomationProperties.GetName(row) == expected[i], "Unexpected row at " + i + ": " + AutomationProperties.GetName(row));
+        }
+    }
+
+    static void Usage()
+    {
+        var c = new Controller(Home, false);
+        var w = c.Window;
+        c.SetRows(Sample());
+        Check(Control<CheckBox>(w, "SmartStop").IsChecked == false, "Smart stop preference lost on reopen.");
+        Click(w, "SmartStop");
+        Check(Read().autoComplete && !Read().enabled, "Toggling detection started monitoring.");
+        string details = Convert.ToString(Control<Button>(w, "ThreadUsage").ToolTip);
+        Check(details.Contains("70,000") && details.Contains("712") && details.Contains("98"), "Usage breakdown missing.");
+        Click(w, "ThreadUsage");
+        Check(Control<Grid>(w, "UsagePage").Visibility == Visibility.Visible &&
+              Control<Grid>(w, "EditorPage").Visibility == Visibility.Collapsed, "Usage page did not open.");
+        UsageOrder(w, "Alpha 123,456", "Gamma —", "Beta 1,500,000");
+        Metric(w, "TotalCount", "1,623,456");
+        Metric(w, "InputCount", "1,500,000");
+        Metric(w, "CachedCount", "1,270,000");
+        Metric(w, "OutputCount", "123,456");
+        Check(Control<TextBlock>(w, "TotalCount").Text == "1.62M", "Large total was not formatted.");
+        Click(w, "SortUsage");
+        UsageOrder(w, "Beta 1,500,000", "Alpha 123,456", "Gamma —");
+        Click(w, "Lang");
+        Check(Control<TextBlock>(w, "UsageSubtitle").Text.Contains("2 of 3"), "Usage labels failed to update in place.");
+        UsageOrder(w, "Beta 1,500,000", "Alpha 123,456", "Gamma —");
+        Click(w, "Checked");
+        UsageOrder(w, "Alpha 123,456", "Gamma —");
+        Metric(w, "TotalCount", "123,456");
+        var search = Control<TextBox>(w, "Search");
+        search.Text = "gAmMa";
+        UsageOrder(w, "Gamma —");
+        Metric(w, "TotalCount", "—");
+        search.Text = "Beta";
+        UsageOrder(w);
+        Check(Control<TextBlock>(w, "NoUsage").Visibility == Visibility.Visible, "Missing empty result hint.");
+        Click(w, "All");
+        UsageOrder(w, "Beta 1,500,000");
+        Metric(w, "TotalCount", "1,500,000");
+        search.Clear();
+        Click(w, "SortUsage");
+        UsageOrder(w, "Alpha 123,456", "Gamma —", "Beta 1,500,000");
+        var fresh = Sample();
+        fresh[0].totalTokens = 3000123456L;
+        c.SetRows(fresh);
+        Metric(w, "TotalCount", "3,001,623,456");
+        Click(w, "Lang");
+        w.Close();
+        Console.WriteLine("PASS token totals, unknown values, 64-bit refresh, sort, search and checked-only filtering");
+    }
+
+    static void Pauses()
+    {
+        var c = new Controller(Home, false);
+        var w = c.Window;
+        var rows = Sample();
+        var a = rows[0];
+        a.pauseReason = "stalled";
+        a.stallCount = 3;
+        c.SetRows(rows);
+        var meta = Control<TextBlock>(w, "ThreadMeta");
+        var retry = Control<Button>(w, "ResumeThread");
+        var wake = Control<Button>(w, "WakeOne");
+        Check(meta.Text.Contains("无进展") && retry.Visibility != Visibility.Visible, "Paused guard offered a live retry.");
+        // Simulate an active monitor in memory only. There is no daemon, CLI or helper in this fixture.
+        var field = typeof(Controller).GetField("cfg", BindingFlags.NonPublic | BindingFlags.Instance);
+        var cfg = (RalphConfig)field.GetValue(c);
+        cfg.enabled = true;
+        c.SetRows(rows);
+        Check(retry.Visibility == Visibility.Visible && retry.IsEnabled && !wake.IsEnabled, "Stalled thread cannot be retried safely.");
+        Click(w, "ResumeThread");
+        string key = Read().threads[A].resumeKey;
+        Check(!string.IsNullOrEmpty(key) && !retry.IsEnabled, "Retry did not persist a request and block duplicates.");
+        c.SetRows(rows);
+        Check(!retry.IsEnabled && Read().threads[A].resumeKey == key, "Polling allowed a duplicate retry.");
+        a.resumeKey = key;
+        a.pauseReason = "completed";
+        c.SetRows(rows);
+        Check(meta.Text.Contains("已完成") && retry.IsEnabled, "Acknowledged request did not release the button.");
+        a.pauseReason = "quota";
+        a.status = "limited";
+        a.quotaLimited = true;
+        a.quotaResetAt = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeMilliseconds();
+        c.SetRows(rows);
+        Check(meta.Text.Contains("额度重置") && retry.Visibility != Visibility.Visible && !wake.IsEnabled, "Future quota reset allowed dispatch.");
+        a.quotaResetAt = 0;
+        c.SetRows(rows);
+        Check(meta.Text.Contains("额度待恢复") && retry.Visibility == Visibility.Visible && !wake.IsEnabled, "Unknown reset lacks manual option.");
+        a.status = "aborted";
+        a.quotaLimited = false;
+        a.pauseReason = "interrupted";
+        c.SetRows(rows);
+        Check(meta.Text.Contains("已中断") && retry.Visibility != Visibility.Visible, "Interrupted thread offered automatic retry.");
+        a.status = "idle";
+        a.pauseReason = "needs_input";
+        a.approvalRequired = true;
+        a.status = "running";
+        c.SetRows(rows);
+        Check(meta.Text.Contains("等待确认") && retry.Visibility != Visibility.Visible && !wake.IsEnabled, "Approval state was not protected.");
+        w.Close();
+        Check(!Read().enabled, "Normal shutdown did not pause the fixture.");
+        Console.WriteLine("PASS pause labels, duplicate retry prevention, quota wait, interruption and approval state");
+    }
+
+    [STAThread]
+    public static int Main()
+    {
+        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        try
+        {
+            Seed();
+            LanguageAndDrafts();
+            Usage();
+            Pauses();
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("FAIL: " + ex);
+            return 1;
+        }
+        finally { app.Shutdown(); }
+    }
+}
