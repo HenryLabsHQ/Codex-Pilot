@@ -6,6 +6,7 @@ import re
 import sqlite3
 import sys
 import tempfile
+import time
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -490,6 +491,68 @@ def thread_records(limit, selected, only):
         return rows
 
 
+def proxy_recovered(tid, event_ms, now, retried_at=0):
+    """Correlate an explicit quota failure with fresh successes on its exact route.
+
+    The diagnostic database is optional. Never read request bodies, keys or
+    profile files. Opaque route identifiers are compared inside SQLite only.
+    """
+    db = CODEX_HOME.parent / ".cockpit_tools" / "codex_local_access_logs.sqlite"
+    if not event_ms or not 30000 <= now - event_ms <= 86400000:
+        return False
+    if retried_at and event_ms - retried_at < 60000:
+        return False
+    # A refusal can come from the upstream or directly from the local pool.
+    # Restrict both joins by timestamp, not by scanning all thread diagnostics.
+    sql = """
+    WITH failed AS (
+        SELECT r.timestamp, r.api_key_id, r.client_instance_id, r.requested_model, r.request_kind
+          FROM request_logs r JOIN request_diagnostics d USING (request_id)
+         WHERE r.timestamp BETWEEN :lo AND :hi AND d.client_thread_id=:tid
+           AND r.http_status=429 AND r.error_category IN ('usage_limit_reached','usage_limit_exceeded')
+        UNION ALL
+        SELECT r.timestamp, r.api_key_id, r.client_instance_id, r.requested_model, r.request_kind
+          FROM request_log_rejections r JOIN request_diagnostics d USING (request_id)
+         WHERE r.timestamp BETWEEN :lo AND :hi AND d.client_thread_id=:tid
+           AND r.http_status=429 AND r.error_category IN ('usage_limit_reached','usage_limit_exceeded')
+    ), route AS (
+        SELECT * FROM failed WHERE api_key_id<>'' AND requested_model<>'' AND client_instance_id<>''
+          AND request_kind='text' ORDER BY abs(timestamp-:event) LIMIT 1
+    ), recent AS (
+        SELECT r.timestamp, r.request_id, r.success, r.http_status
+          FROM route f JOIN request_logs r USING(api_key_id,client_instance_id,requested_model,request_kind)
+         WHERE r.timestamp BETWEEN :since AND :now
+        UNION ALL
+        SELECT r.timestamp, r.request_id, 0, r.http_status
+          FROM route f JOIN request_log_rejections r USING(api_key_id,client_instance_id,requested_model,request_kind)
+         WHERE r.timestamp BETWEEN :since AND :now
+    ), last_two AS (
+        SELECT * FROM recent ORDER BY timestamp DESC, success ASC LIMIT 2
+    )
+    SELECT count(DISTINCT request_id)=2 AND min(success)=1 AND min(http_status)=200
+           AND max(http_status)=200 AND max(timestamp)>=:fresh
+           AND (:retried=0 OR EXISTS (
+               SELECT 1 FROM route f JOIN request_logs r USING(api_key_id,client_instance_id,requested_model,request_kind)
+                 JOIN request_diagnostics d ON d.request_id=r.request_id
+                WHERE d.client_thread_id=:tid AND r.success=1 AND r.http_status=200
+                  AND r.timestamp BETWEEN :retried AND :lo
+           )) FROM last_two
+    """
+    try:
+        if not db.is_file():
+            return False
+        with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=0.08)) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA trusted_schema=OFF")
+            stop = time.monotonic() + .12
+            conn.set_progress_handler(lambda: time.monotonic() > stop, 1000)
+            return bool(conn.execute(sql, dict(tid=tid, event=event_ms, lo=event_ms-10000,
+                        hi=event_ms+3000, since=max(event_ms+30000, now-300000),
+                        now=now, fresh=now-120000, retried=retried_at)).fetchone()[0])
+    except (OSError, sqlite3.Error, ValueError):
+        return False
+
+
 def list_threads(limit=40, only=None, watch=False):
     cfg = read_json(CONFIG_FILE)
     threads = as_dict(cfg.get("threads"))
@@ -500,6 +563,10 @@ def list_threads(limit=40, only=None, watch=False):
     names = {} if watch or only is not None else load_index_names()
     sessions = as_dict(read_json(STATE_FILE).get("sessions"))
     queued, unknown = get_queued_threads()
+    prefs_path = CODEX_HOME / "pilot-settings.json"
+    prefs = read_json(prefs_path)
+    proxy = not prefs_path.exists() or prefs.get("proxyRecovery") is True
+    now = int(time.time() * 1000)
     rows = []
     cache = read_json(CACHE_FILE)
     before = cache.copy()
@@ -512,6 +579,14 @@ def list_threads(limit=40, only=None, watch=False):
             display = text[:38] + ("..." if len(text) > 38 else "") if text else tid[:12]
         phrase = str(thread.get("stopPhrase") or cfg.get("stopPhrase") or "").strip()
         tail = inspect_rollout_tail(rollout, phrase, cache)
+        if (proxy and tid in selected and cfg.get("enabled") is True and tail.get("quotaLimited")
+                and tail.get("quotaReason") == "usage_limit" and not state.get("cliQuota")
+                and not unknown and tid not in queued
+                and not tail.get("approvalRequired") and (not tail.get("quotaResetAt")
+                or tail["quotaResetAt"] > now)):
+            retried_at = count(state.get("lastStopAt")) if state.get("proxyRetried") else 0
+            if retried_at is not None:
+                tail["proxyRecovered"] = proxy_recovered(tid, epoch_ms(tail.get("lastEventTime")), now, retried_at)
         if tail["totalTokens"] is None and count(db_tokens):
             tail["totalTokens"] = db_tokens
         try:

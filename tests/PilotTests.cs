@@ -220,7 +220,13 @@ internal static class PilotTests
         a.quotaLimited = true;
         a.quotaResetAt = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeMilliseconds();
         c.SetRows(rows);
-        Check(meta.Text.Contains("额度重置") && retry.Visibility != Visibility.Visible && !wake.IsEnabled, "Future quota reset allowed dispatch.");
+        Check(meta.Text.Contains("额度重置") && retry.Visibility == Visibility.Visible && retry.IsEnabled &&
+            retry.Content.ToString() == "重试一次" && !wake.IsEnabled, "Future reset lacks a gated confirmation.");
+        a.proxyRecovered = true;
+        c.SetRows(rows);
+        Check(meta.Text.Contains("代理已恢复") && retry.Visibility != Visibility.Visible && !wake.IsEnabled,
+            "Proxy recovery allowed a second manual retry.");
+        a.proxyRecovered = false;
         a.quotaResetAt = 0;
         c.SetRows(rows);
         Check(meta.Text.Contains("额度待恢复") && retry.Visibility == Visibility.Visible && !wake.IsEnabled, "Unknown reset lacks manual option.");

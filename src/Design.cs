@@ -219,6 +219,8 @@ namespace CodexRalphController
                 {
                     if (Modal)
                         EndPreset();
+                    else if (OnSettings)
+                        N<RadioButton>("ConfigTab").IsChecked = true;
                     else if (large)
                         Expand(false);
                     else
@@ -412,6 +414,7 @@ namespace CodexRalphController
         {
             Header();
             bool on = cfg.enabled;
+            if (prefs != null && OnSettings) RenderUpdateAction();
             bool retry = stopFailed;
             L("Status").Text = retry ? Language.Pick("停止未完成", "Stop failed") : starting ? Language.Pick("正在启动", "Starting") : on ? Language.Pick("守护中", "Active") : Language.Pick("待机中", "Idle");
             L("GuardText").Text = retry ? Language.Pick("重试停止", "Retry stop") : starting ? Language.Pick("正在启动", "Starting") : on ? Language.Pick("停止守护", "Stop") : Language.Pick("启动守护", "Start");

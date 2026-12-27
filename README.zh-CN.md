@@ -4,7 +4,7 @@
 
 **在一个窗口里管理多个 Codex 对话。该继续时续跑，该你决定时停下。**
 
-[![下载 Windows x64 测试版](https://img.shields.io/badge/Windows_x64-下载测试版-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.2/CodexPilot-Setup.exe)
+[![下载 Windows x64 测试版](https://img.shields.io/badge/Windows_x64-下载测试版-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.3/CodexPilot-Setup.exe)
 [![MIT 许可证](https://img.shields.io/badge/License-MIT-606068?style=for-the-badge)](LICENSE)
 
 [English](README.md) · [发布说明](https://github.com/HenryLabsHQ/Codex-Pilot/releases) · [反馈问题](https://github.com/HenryLabsHQ/Codex-Pilot/issues)
@@ -18,14 +18,22 @@
 ## 三步开始
 
 1. **准备 Codex。** 在 Windows 10 或 11 的 64 位电脑上登录 Codex，并打开一个测试对话。需要默认的 `%USERPROFILE%\.codex` 目录和支持 `codex queue --resume` 的本地程序。
-2. **[下载并双击安装包](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.2/CodexPilot-Setup.exe)。** 安装器会检查 Python 3.9+ 和 Node.js 18+。缺少组件时，会先征得同意再调用 WinGet。安装后重启 Codex，在 Hooks 设置中查看 Stop 命令，自行决定是否信任。测试版暂未数字签名，发布页附有 SHA-256 校验值。
+2. **[下载并双击安装包](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.3/CodexPilot-Setup.exe)。** 安装器会检查 Python 3.9+ 和 Node.js 18+。缺少组件时，会先征得同意再调用 WinGet。安装后重启 Codex，在 Hooks 设置中查看 Stop 命令，自行决定是否信任。测试版暂未数字签名，发布页附有 SHA-256 校验值。
 3. **从桌面打开 Codex Pilot。** 勾选测试对话，保存指令，首次建议把「最大轮数」设为 2，再点「启动守护」。最小化后仍可运行。点击「停止守护」或关闭窗口即可停止新的续跑，已提交的任务会留在 Codex。
 
-## 从 Beta 1 升级
+## Beta 3 怎么更新
 
-先停止守护，退出 Pilot，再运行新版安装包。模板、指令和勾选记录都会保留。如果之前手动恢复过对话，先看一下队列，再启动守护。
+**还在用 Beta 1 或 Beta 2？** 旧版没有更新提醒。请先停止守护、退出 Pilot，再运行一次[新版安装包](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.3/CodexPilot-Setup.exe)。模板、指令、勾选和暂停记录都会保留。
 
-Beta 2 能读出 Codex 额度错误里的重试时间，代理发来的空记录也不会再覆盖有效时间。只有时分、没有秒数时，会等这一分钟结束再尝试。单独的 HTTP 429 不会触发续跑。
+点击左侧栏底部的齿轮打开「设置」。Pilot 运行期间每 24 小时检查一次 GitHub 上的公开版本，包含测试版。你也可以手动检查、关闭自动检查，或将提醒推迟一天。发现新版时，侧栏会显示更新摘要，守护照常运行。
+
+点「一键更新」后，Pilot 会下载、校验、安装并重新打开。守护中会先询问是否「停止守护并更新」。有草稿时请先保存，已提交给 Codex 的任务会继续运行。更新后检查勾选列表，再手动启动守护。
+
+### 代理先恢复了，对话还在等怎么办
+
+Cockpit Tools 有时会在某个对话预计的重置时间之前恢复服务。Pilot 会在本机日志里匹配该对话的限额记录。同一代理、同一模型连续出现两次近期成功请求后，Pilot 可以**提前重试一次**。这项检测不发送测试消息，可以在设置中关闭。如果你已确认服务恢复，也可以在该对话上点「重试一次」。
+
+没有匹配记录时，继续等待原重置时间。普通的 HTTP 429 不会单独触发续跑。Pilot 不修改代理设置，也不切换账号。
 
 ## 它什么时候会停
 
@@ -34,7 +42,7 @@ Beta 2 能读出 Codex 额度错误里的重试时间，代理发来的空记录
 | 明确表示任务已完成 | 单独暂停这个对话。可以关闭「完成后自动停」。 |
 | 需要输入、审批或已被中断 | 停下来等你处理。审批仍在 Codex 里完成。 |
 | 连续多轮回复相似，且未检测到有效进展 | 默认第 3 轮暂停，检查后可以点「恢复守护」。 |
-| 收到明确的额度耗尽错误 | 有重置时间时先等候，到点重新检查并尝试恢复一次。没有时间时，等你确认额度已恢复。 |
+| 收到明确的额度耗尽错误 | 等待额度重置、检测到本机代理恢复，或由你确认后重试。没有可靠信号时保持暂停。 |
 | 出现停止暗号或达到最大轮数 | 停止该对话的自动续跑。轮数填 0 表示不限。 |
 
 判断使用本机规则，可能漏判或提前停。需要更可靠的边界时，可以在指令中约定「所有测试通过且任务完成后，最后单独写一行 `PILOT_DONE`」，再把停止暗号设为 `PILOT_DONE`。续跑会正常消耗 Codex 额度。即使进入队列，Codex 也可能需要手动唤醒。

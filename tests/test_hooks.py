@@ -358,6 +358,127 @@ class Hooks(unittest.TestCase):
         subprocess.run([NODE, "--input-type=module", "--eval", source, self.hooks/"ralph-queue-relay.mjs"],
                        check=True, timeout=6, **self.opts)
 
+    def proxy_fixture(self, rejection=False):
+        now = int(time.time() * 1000)
+        db = self.root / ".cockpit_tools" / "codex_local_access_logs.sqlite"
+        db.parent.mkdir()
+        when = now - 180000
+        stamp = datetime.fromtimestamp(when / 1000).astimezone().isoformat()
+        events = [dict(type="task_started", turn_id="t1"), dict(type="task_complete", turn_id="t1",
+                  error={"codex_error_info":"usage_limit_exceeded","resets_at":now+3600000})]
+        (self.home / "A.jsonl").write_text("".join(json.dumps(dict(timestamp=stamp,payload=event))
+                                         + "\n" for event in events), encoding="utf8")
+        with contextlib.closing(sqlite3.connect(db)) as con:
+            schema = """(request_id text, timestamp integer, api_key_id text, client_instance_id text,
+                         requested_model text, request_kind text, http_status integer, error_category text"""
+            con.execute("CREATE TABLE request_logs " + schema + ",success integer)")
+            con.execute("CREATE TABLE request_log_rejections " + schema + ")")
+            con.execute("CREATE TABLE request_diagnostics(request_id text, client_thread_id text)")
+            con.execute("INSERT INTO request_diagnostics VALUES('failure','A')")
+            table = "request_log_rejections" if rejection else "request_logs"
+            con.execute("INSERT INTO " + table + " VALUES ('failure',?,'key','instance','model','text',"
+                        "429,'usage_limit_reached'" + (")" if rejection else ",0)"), (when,))
+            con.commit()
+        return db, now
+
+    def test_proxy_recovery_matches_route_and_retries_only_once(self):
+        db, now = self.proxy_fixture()
+        self.dispatch_now()
+        self.assertEqual(self.state()["pauseReason"], "quota")
+        def success(identifier, time_ms, key="key", model="model", instance="instance"):
+            with contextlib.closing(sqlite3.connect(db)) as con:
+                con.execute("INSERT INTO request_logs VALUES(?,?,?,?,?,'text',200,'',1)",
+                            (identifier, time_ms, key, instance, model))
+                con.commit()
+        success("too-early", now-177000)
+        success("wrong-key", now-54000, key="other")
+        success("wrong-model", now-53000, model="other")
+        success("wrong-instance", now-52000, instance="other")
+        success("ok", now-51000)
+        self.dispatch_now()
+        self.assertFalse(self.calls())
+        success("ok2", now-32000)
+        with contextlib.closing(sqlite3.connect(db)) as con:
+            con.execute("INSERT INTO request_log_rejections VALUES('again',?,'key','instance','model',"
+                        "'text',429,'usage_limit_reached')", (now-31000,))
+            con.commit()
+        self.dispatch_now()
+        self.assertFalse(self.calls())
+        success("ok3", now-22000)
+        success("ok4", now-12000)
+        settings = self.home/"pilot-settings.json"
+        settings.write_text('{"proxyRecovery":false}')
+        self.dispatch_now()
+        self.assertFalse(self.calls())
+        settings.write_text('{"proxyRecovery":true}')
+        self.assertTrue(self.helper("tail","A")["proxyRecovered"])
+        self.dispatch_now()
+        self.dispatch_now()
+        self.assertEqual(self.calls(), [["--thread","A","--message","abc","--resume"]])
+        self.assertIn("recovery=proxy",(self.hooks/"ralph-loop.log").read_text(encoding="utf8"))
+        trace = self.home / "A.jsonl"
+        trace.write_text(trace.read_text().replace("t1","t2"))
+        self.dispatch_now()
+        self.assertEqual(self.state()["pauseReason"],"quota")
+        self.assertEqual(len(self.calls()),1)
+
+    def test_proxy_rejection_and_missing_or_outdated_evidence(self):
+        db, now = self.proxy_fixture(True)
+        with contextlib.closing(sqlite3.connect(db)) as con:
+            for i in (1,2):
+                con.execute("INSERT INTO request_logs VALUES(?,?,'key','instance','model','text',200,'',1)",
+                            (str(i),now-140000+i))
+            con.commit()
+            self.assertFalse(self.helper("tail","A").get("proxyRecovered"))
+            con.execute("UPDATE request_logs SET timestamp=timestamp+100000")
+            con.commit()
+            self.assertTrue(self.helper("tail","A")["proxyRecovered"])
+            con.execute("UPDATE request_diagnostics SET client_thread_id='B'")
+            con.commit()
+            self.assertFalse(self.helper("tail","A").get("proxyRecovered"))
+            con.execute("DROP TABLE request_diagnostics")
+            con.commit()
+        self.dispatch_now()
+        self.assertFalse(self.calls())
+        self.assertEqual(self.state()["pauseReason"],"quota")
+
+    def test_proxy_requires_real_progress_before_another_early_retry(self):
+        db, now = self.proxy_fixture()
+        state = {"sessions":{"A":{"proxyRetried":True, "lastStopAt":now-600000, "count":1}}}
+        (self.hooks/"ralph-state.json").write_text(json.dumps(state))
+        with contextlib.closing(sqlite3.connect(db)) as con:
+            for i in (1,2):
+                con.execute("INSERT INTO request_logs VALUES(?,?,'key','instance','model','text',200,'',1)",
+                            (str(i),now-22000+i))
+            con.commit()
+            self.assertFalse(self.helper("tail","A").get("proxyRecovered"))
+            con.execute("INSERT INTO request_logs VALUES('other',?,'key','instance','model','text',200,'',1)",
+                        (now-340000,))
+            con.execute("INSERT INTO request_diagnostics VALUES('other','B')")
+            con.commit()
+            self.assertFalse(self.helper("tail","A").get("proxyRecovered"))
+            con.execute("UPDATE request_diagnostics SET client_thread_id='A' WHERE request_id='other'")
+            con.commit()
+            self.assertTrue(self.helper("tail","A").get("proxyRecovered"))
+        self.dispatch_now()
+        self.dispatch_now()
+        self.assertEqual(len(self.calls()),1)
+
+    def test_known_reset_confirmation_is_turn_and_deadline_bound(self):
+        reset = int(time.time()) + 3600
+        self.trace([dict(type="task_started",turn_id="t1"),
+                    dict(type="error",turn_id="t1",codex_error_info="usage_limit_exceeded",resets_at=reset)])
+        self.dispatch_now()
+        for tid,until in (("old",reset),("t1",reset-1),("t1",reset)):
+            self.cfg["threads"]["A"].update(resumeKey="approved-"+tid+str(until),
+                                            confirmQuotaTurn=tid,confirmQuotaUntil=until*1000)
+            self.save()
+            self.dispatch_now()
+            if tid!="t1" or until!=reset:
+                self.assertFalse(self.calls())
+        self.dispatch_now()
+        self.assertEqual(self.calls(), [["--thread","A","--message","abc","--resume"]])
+
     def test_manual_resume_unknown_reset_and_completed(self):
         self.trace([dict(type="task_started",turn_id="t1"),
                     dict(type="error",turn_id="t1",codex_error_info="usage_limit_exceeded")])

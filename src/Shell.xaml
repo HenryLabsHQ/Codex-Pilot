@@ -170,7 +170,7 @@
    <Grid.ColumnDefinitions><ColumnDefinition x:Name="SideColumn" Width="296"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
    <Border Background="{DynamicResource Side}" BorderBrush="{DynamicResource Hair}" BorderThickness="0,0,1,0">
     <Grid Margin="15,0">
-     <Grid.RowDefinitions><RowDefinition Height="74"/><RowDefinition Height="44"/><RowDefinition Height="58"/><RowDefinition Height="*"/><RowDefinition Height="78"/></Grid.RowDefinitions>
+     <Grid.RowDefinitions><RowDefinition Height="74"/><RowDefinition Height="44"/><RowDefinition Height="58"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="78"/></Grid.RowDefinitions>
      <DockPanel Margin="7,0,0,0" VerticalAlignment="Center">
       <Border Width="34" Height="34" Background="{DynamicResource Ink}" CornerRadius="11" VerticalAlignment="Center">
        <Viewbox Margin="5,3"><Canvas Width="32" Height="32"><Path Stroke="{DynamicResource Page}" StrokeThickness="3.1" StrokeLineJoin="Round"
@@ -201,8 +201,28 @@
       </ScrollViewer>
       <TextBlock x:Name="Empty" Text="{DynamicResource Text007}" Style="{StaticResource Quiet}" HorizontalAlignment="Center"/>
      </Grid>
-     <Border Grid.Row="4" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Hair}" Padding="0,0,0,1">
+     <Border Grid.Row="4" Name="UpdateNotice" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}"
+             BorderThickness="1" CornerRadius="14" Padding="14,13" Margin="0,8,0,13" Visibility="Collapsed">
+      <StackPanel>
+       <TextBlock Name="OfferTitle" FontWeight="DemiBold" FontSize="14" TextWrapping="Wrap"/>
+       <TextBlock Name="OfferSummary" Style="{StaticResource Quiet}" FontSize="12" Margin="0,5,0,11" LineHeight="18"
+                  MaxHeight="36" TextTrimming="CharacterEllipsis" TextWrapping="Wrap"/>
+       <UniformGrid Columns="2">
+        <Button Name="ViewUpdate" Style="{StaticResource Primary}" FontSize="12" Height="31" Margin="0,0,3,0" Padding="5,0"/>
+        <Button Name="LaterNotice" Style="{StaticResource Ghost}" FontSize="12" Height="31" Padding="3,0"/>
+       </UniformGrid>
+      </StackPanel>
+     </Border>
+     <Border Grid.Row="5" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Hair}" Padding="0,0,0,1">
+      <DockPanel VerticalAlignment="Center">
+       <RadioButton Name="SettingsTab" GroupName="Main" Style="{StaticResource Segment}" DockPanel.Dock="Right"
+                    HorizontalAlignment="Right" VerticalAlignment="Center" Width="42" Height="40" Margin="8,0,0,0">
+        <Viewbox Width="20" Height="20"><Canvas Width="24" Height="24">
+         <Path Style="{StaticResource Glyph}" Data="M12 8.5 A3.5 3.5 0 1 1 11.99 8.5 Z M10 2 L14 2 L14.7 4.6 L16.1 5.2 L18.5 4 L21 7 L19.6 9.2 L20 10.6 L22 11.4 L22 14 L19.4 15 L18.9 16.3 L20 18.5 L17 21 L14.8 19.5 L13.3 20 L12.6 22 L9.5 22 L8.8 19.4 L7.5 18.8 L5.3 20 L2.8 17 L4.2 14.9 L3.7 13.5 L2 12.8 L2 9.9 L4.5 9.1 L5 7.7 L3.9 5.5 L6.9 3.1 L9 4.5 Z"/>
+        </Canvas></Viewbox>
+       </RadioButton>
       <Button x:Name="WakeChecked" Style="{StaticResource Soft}" Height="40" ToolTip="{DynamicResource Text008}"><StackPanel Orientation="Horizontal" VerticalAlignment="Center"><Viewbox Width="17" Height="17" Margin="0,0,6,0"><Canvas Width="24" Height="24"><Path Style="{StaticResource Glyph}" Data="M13.8 2 L4 13 H10.9 L9.9 22 L20 10.6 H13.1 Z" /></Canvas></Viewbox><TextBlock Text="{DynamicResource Text009}" VerticalAlignment="Center"/></StackPanel></Button>
+      </DockPanel>
      </Border>
     </Grid>
    </Border>
@@ -324,6 +344,57 @@
       </DockPanel>
      </Border>
     </Grid>
+    <ScrollViewer Name="SettingsPage" Grid.Row="2" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+     <StackPanel MaxWidth="800" Margin="32,25,32,28">
+      <TextBlock Name="SettingsHeading" FontSize="24" FontWeight="DemiBold" Margin="0,0,0,21"/>
+      <TextBlock Name="UpdateHeading" Style="{StaticResource Section}" Margin="0,0,0,11"/>
+      <Border CornerRadius="17" Background="{DynamicResource Side}" Padding="21,19">
+       <StackPanel>
+        <DockPanel>
+         <Button Name="CheckUpdates" DockPanel.Dock="Right" Style="{StaticResource Soft}" VerticalAlignment="Center" Margin="14,0,0,0"/>
+         <StackPanel VerticalAlignment="Center">
+          <TextBlock Name="VersionLabel" FontSize="16" FontWeight="DemiBold" TextWrapping="Wrap"/>
+          <TextBlock Name="CheckStatus" Style="{StaticResource Quiet}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+         </StackPanel>
+        </DockPanel>
+        <Border Name="ReleasePanel" Background="{DynamicResource Card}" Padding="17,15" Margin="0,18,0,0"
+                CornerRadius="13" BorderBrush="{DynamicResource Hair}" BorderThickness="1" Visibility="Collapsed">
+         <StackPanel>
+          <TextBlock Name="ReleaseHeading" FontSize="16" FontWeight="DemiBold" TextWrapping="Wrap"/>
+          <TextBlock Name="ReleaseBody" TextWrapping="Wrap" LineHeight="22" Margin="0,9,0,10" FontSize="13"/>
+          <TextBlock Name="InstallHint" Style="{StaticResource Quiet}" TextWrapping="Wrap" FontSize="12" LineHeight="18"/>
+          <ProgressBar Name="UpdateProgress" Visibility="Collapsed" Height="4" Margin="0,12,0,0" Minimum="0" Maximum="100"
+                       Foreground="{DynamicResource Ink}" Background="{DynamicResource Track}" BorderThickness="0"/>
+          <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+           <Button Name="InstallUpdate" Style="{StaticResource Primary}" FontSize="13" Height="36"/>
+           <Button Name="LaterUpdate" Style="{StaticResource Ghost}" Margin="8,0,0,0"/>
+          </StackPanel>
+         </StackPanel>
+        </Border>
+        <Border Height="1" Margin="0,18,0,17" Background="{DynamicResource Line}"/>
+        <DockPanel>
+         <CheckBox Name="AutoCheck" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center" Margin="15,0,0,0"/>
+         <StackPanel>
+          <TextBlock Name="AutoHeading" FontWeight="DemiBold" FontSize="14"/>
+          <TextBlock Name="AutoHint" Style="{StaticResource Quiet}" Margin="0,5,0,0" LineHeight="19" TextWrapping="Wrap"/>
+         </StackPanel>
+        </DockPanel>
+       </StackPanel>
+      </Border>
+      <TextBlock Name="RecoveryHeading" Style="{StaticResource Section}" Margin="0,24,0,11"/>
+      <Border Background="{DynamicResource Side}" CornerRadius="17" Padding="21,19">
+       <DockPanel>
+        <CheckBox Name="ProxyRecovery" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center" Margin="15,0,0,0"/>
+        <StackPanel>
+         <TextBlock Name="ProxyHeading" FontWeight="DemiBold" FontSize="14" TextWrapping="Wrap"/>
+         <TextBlock Name="ProxyHint" Style="{StaticResource Quiet}" TextWrapping="Wrap" LineHeight="20" Margin="0,6,0,0"/>
+        </StackPanel>
+       </DockPanel>
+      </Border>
+      <TextBlock Name="SettingsFeedback" Style="{StaticResource Quiet}" TextWrapping="Wrap" Margin="1,15,0,0"/>
+     </StackPanel>
+    </ScrollViewer>
     <Grid Grid.Row="2" x:Name="UsagePage" Margin="28,24,28,21" Visibility="Collapsed">
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <DockPanel Margin="0,0,0,17">

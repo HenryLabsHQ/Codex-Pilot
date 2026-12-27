@@ -66,8 +66,8 @@ namespace CodexRalphController
         void SafetyHint()
         {
             L("StallHint").Text = string.Format(T("连续 {0} 轮无进展暂停", "Pause after {0} stalled turns"), cfg.stallLimit);
-            L("StallHint").ToolTip = T("额度耗尽时会暂停。只有检测到重置时间，才会在重置后尝试恢复。",
-                "On a usage limit, Pilot waits for a reported reset time. Without one it stays paused.");
+            L("StallHint").ToolTip = T("限额后等待重置。设置中可选择在本机代理恢复后重试一次。",
+                "Wait for the reset after a usage limit. Settings can allow one retry when your local proxy recovers.");
         }
 
         void ToggleLanguage()
@@ -87,6 +87,7 @@ namespace CodexRalphController
             UpdateUsage();
             SafetyHint();
             Hint();
+            RenderSettings();
             B("Expand").ToolTip = large ? T("收起编辑区 (Esc)", "Collapse editor (Esc)") : T("展开编辑区", "Expand editor");
             L("LogFooter").Text = T("最近 120 条记录，仅保存在本机。分享前请检查会话名称和内容。",
                 "The last 120 local entries. Check for sensitive details before sharing.");
@@ -115,6 +116,7 @@ namespace CodexRalphController
             if (r.status == "aborted") return T("已中断", "Interrupted");
             if (WaitingForQuota(r))
             {
+                if (r.proxyRecovered) return T("代理已恢复，准备重试", "Proxy active · retry pending");
                 long time = ResetAt(r);
                 if (time <= 0 || time > 253402214400000L)
                     return T("额度待恢复", "Quota paused");
@@ -140,7 +142,8 @@ namespace CodexRalphController
         {
             if (row == null || row.queued || row.queueUnknown || row.approvalRequired ||
                 row.status == "running" || row.status == "aborted") return false;
-            if (WaitingForQuota(row)) return ResetAt(row) == 0;
+            if (WaitingForQuota(row)) return row.pauseReason == "quota" && !row.proxyRecovered &&
+                (ResetAt(row) == 0 || ResetAt(row) > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             return row.pauseReason == "completed" || row.pauseReason == "needs_input" ||
                 row.pauseReason == "stalled" || row.pauseReason == "queue_failed";
         }
@@ -150,10 +153,27 @@ namespace CodexRalphController
             var row = rows.FirstOrDefault(x => x.id == current);
             if (!CanResume(row) || !ready || sending || !cfg.enabled || !Picked(current)) return;
             if (NeedsSave(new[] { current })) { Note(T("请先保存指令", "Save the prompt first.")); return; }
-            if (WaitingForQuota(row) && MessageBox.Show(Window,
-                T("没有可用的重置时间。已确认额度恢复并重试一次吗？", "No reset time was reported. Has the quota reset? Retry once?"),
-                T("确认额度", "Check quota"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
-            if (Change(c => c.threads[current].resumeKey = Guid.NewGuid().ToString("N")))
+            bool quota = WaitingForQuota(row);
+            if (quota)
+            {
+                string question = ResetAt(row) > 0 ?
+                    T("尚未到预计重置时间。", "The estimated reset is still ahead. ") :
+                    T("没有可用的重置时间。", "No reset time was reported. ");
+                if (MessageBox.Show(Window, question +
+                    T("如果你已确认服务恢复，现在向这个对话发送一次已保存的续跑指令吗？",
+                      "If service is available again, send the saved prompt once to this thread?"),
+                    T("重试一次", "Retry once"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                var latest = rows.FirstOrDefault(x => x.id == current);
+                if (latest == null || latest.id != row.id || !CanResume(latest) || !WaitingForQuota(latest) ||
+                    latest.lastTurnId != row.lastTurnId || ResetAt(latest) != ResetAt(row) ||
+                    !cfg.enabled || !Picked(current) || !ready || sending || closing) return;
+            }
+            if (Change(c => {
+                var target = c.threads[current];
+                target.resumeKey = Guid.NewGuid().ToString("N");
+                target.confirmQuotaTurn = quota ? row.lastTurnId : null;
+                target.confirmQuotaUntil = quota ? ResetAt(row) : 0;
+            }))
             {
                 B("ResumeThread").IsEnabled = false;
                 Note(T("已请求恢复，守护进程会重新检查当前对话", "Resume requested. The monitor will check this thread again."));
@@ -180,6 +200,7 @@ namespace CodexRalphController
         void UpdateThreadInfo(ThreadRow r)
         {
             Show("ThreadUsage", r != null);
+            Show("WakeOne", true);
             Show("ResumeThread", false);
             if (r == null) return;
             B("ThreadUsage").Content = r.totalTokens.HasValue ? Compact(r.totalTokens) + " tokens" : T("暂无用量", "No usage data");
@@ -189,6 +210,8 @@ namespace CodexRalphController
             Show("ResumeThread", resume);
             if (resume)
             {
+                Show("WakeOne", false);
+                B("ResumeThread").Content = WaitingForQuota(r) ? T("重试一次", "Retry once") : T("恢复守护", "Resume");
                 var key = cfg.threads[r.id].resumeKey;
                 B("ResumeThread").IsEnabled = ready && !sending && (string.IsNullOrEmpty(key) || r.resumeKey == key);
             }

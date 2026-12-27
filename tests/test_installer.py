@@ -117,6 +117,19 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), config)
         self.assertEqual(read_json(self.hooks_file)["hooks"]["Stop"], [])
 
+    def test_update_keeps_customized_shortcut_and_pilot_preferences(self):
+        self.deploy_files()
+        prefs = self.home / "pilot-settings.json"
+        prefs.write_bytes(b'{"autoCheck":false,"proxyRecovery":false}')
+        self.link.write_bytes(b"custom desktop link")
+        (self.stage / self.deploy.EXE).write_bytes(b"updated")
+        self.deploy_files()
+        self.assertEqual((self.app / self.deploy.EXE).read_bytes(), b"updated")
+        self.assertEqual(self.link.read_bytes(), b"custom desktop link")
+        self.deploy_files(remove=True)
+        self.assertEqual(self.link.read_bytes(), b"custom desktop link")
+        self.assertEqual(prefs.read_bytes(), b'{"autoCheck":false,"proxyRecovery":false}')
+
     def test_backup_upgrade_and_restore_other_handlers(self):
         put_json(self.config, self.original)
         put_json(self.hooks_file, self.other_hooks)

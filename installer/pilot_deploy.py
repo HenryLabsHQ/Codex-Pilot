@@ -148,6 +148,11 @@ def install_plan(home, app, link, previous):
         data = hooks.read_file(ROOT / name)
         if not data:
             raise ValueError("Missing installer resource: " + name)
+        if dest == link and old is not None and name in previous.get("files", {}):
+            # Explorer may refresh link metadata after first launch. Never
+            # replace an existing upgrade shortcut or claim another user's edits.
+            new["files"][name] = previous["files"][name]
+            continue
         if old is not None and previous.get("files", {}).get(name) != sha(old):
             raise ValueError(say("发现重名或本地改动的文件，请先移走它。", "Move the existing or modified file before retrying.") + "\n" + str(dest))
         if old != data:

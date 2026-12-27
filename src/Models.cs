@@ -10,6 +10,8 @@ namespace CodexRalphController
 
     public class ThreadConfig
     {
+        public string confirmQuotaTurn { get; set; }
+        public long confirmQuotaUntil { get; set; }
         public string resumeKey { get; set; }
         public string name { get; set; }
         public bool enabled { get; set; }
@@ -52,6 +54,7 @@ namespace CodexRalphController
         public long? reasoningOutputTokens { get; set; }
         public long? lastTokens { get; set; }
         public bool quotaLimited { get; set; }
+        public bool proxyRecovered { get; set; }
         public long quotaResetAt { get; set; }
         public string quotaReason { get; set; }
         public bool approvalRequired { get; set; }

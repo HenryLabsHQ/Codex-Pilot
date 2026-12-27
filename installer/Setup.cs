@@ -6,15 +6,16 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Markup;
 
 [assembly: AssemblyTitle("Codex Pilot Setup")]
-[assembly: AssemblyVersion("2.1.0.1")]
+[assembly: AssemblyVersion("2.1.0.3")]
 [assembly: AssemblyCompany("HenryLabsHQ")]
-[assembly: AssemblyInformationalVersion("2.1.0-beta.2")]
+[assembly: AssemblyInformationalVersion("2.1.0-beta.3")]
 [assembly: AssemblyDescription("Per-user installer for Codex Pilot")]
 
 internal sealed class Setup
@@ -154,7 +155,8 @@ internal sealed class Setup
         Primary.IsEnabled = Other.IsEnabled = !busy;
         Remove.IsEnabled = !busy && py.Length > 0;
     }
-    Setup()
+    Setup() : this(0, null) { }
+    Setup(int parentId, string token)
     {
         using (var stream = Resource("setup.xaml")) window = (Window)XamlReader.Load(stream);
         window.Title = T("安装 Codex Pilot", "Codex Pilot Setup");
@@ -184,7 +186,62 @@ internal sealed class Setup
             if (Confirm(T("卸载 Codex Pilot？会保留对话、预设和设置。",
                 "Remove Codex Pilot? Conversations, presets and settings will be kept."))) await Deploy(true);
         };
-        window.Loaded += async (s,e) => await Scan();
+        window.Loaded += async (s,e) => {
+            await Scan();
+            if (parentId > 0) await ApplyUpdate(parentId, token);
+        };
+    }
+
+    // The running app keeps its guard until this process has checked both
+    // dependencies. A cancelled close, a busy installer or an expired request
+    // cannot authorize an installation. No destination is accepted from CLI.
+    internal static bool Handoff(Process parent, string token, int timeout)
+    {
+        string prefix = @"Local\CodexPilot-Update-" + token;
+        using (var ready = EventWaitHandle.OpenExisting(prefix + "-ready"))
+        using (var commit = EventWaitHandle.OpenExisting(prefix + "-commit"))
+        {
+            if (parent.HasExited || parent.SessionId != Process.GetCurrentProcess().SessionId) return false;
+            ready.Set();
+            return commit.WaitOne(timeout) && parent.WaitForExit(timeout);
+        }
+    }
+    async Task ApplyUpdate(int parentId, string token)
+    {
+        if (py.Length == 0 || node.Length == 0) { window.Close(); return; }
+        Busy(true);
+        Text("Intro").Text = T("正在更新 Codex Pilot。将保留模板和对话配置。",
+            "Updating Codex Pilot. Your templates and conversation settings will be kept.");
+        Primary.Content = T("更新中…", "Updating…");
+        Text("Details").Text = T("正在等待旧版退出…", "Waiting for the previous version to exit…");
+        try
+        {
+            using (var parent = Process.GetProcessById(parentId))
+            {
+                var info = parent.MainModule.FileVersionInfo;
+                if (info.FileDescription != "Codex Pilot" || info.CompanyName != "HenryLabsHQ" ||
+                    !await Task.Run(() => Handoff(parent, token, 20000)))
+                { Busy(false); window.Close(); return; }
+            }
+            Text("Details").Text = T("正在备份并安装新版本…", "Backing up files and installing the new version…");
+            await Deploy(false);
+            if (!complete)
+            {
+                Primary.Content = T("重试", "Retry");
+                Text("Details").Text = T("更新未完成。请检查下方提示，修正后重试。",
+                    "Update did not finish. Review the message below before retrying.");
+                return;
+            }
+            Process.Start(new ProcessStartInfo(Path.Combine(InstallDir, AppName)) {
+                WorkingDirectory = InstallDir, UseShellExecute = false });
+            window.Close();
+        }
+        catch (Exception ex)
+        {
+            Busy(false);
+            if (!complete) window.Close();
+            else Error(T("已安装，请从桌面打开。", "Installed. Open Codex Pilot from your desktop. ") + ex.GetBaseException().Message);
+        }
     }
 
     bool Confirm(string text)
@@ -309,7 +366,7 @@ internal sealed class Setup
     }
 
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
         try
         {
@@ -318,7 +375,14 @@ internal sealed class Setup
             {
                 if (!first) { MessageBox.Show(T("安装器已在运行。", "Setup is already running."), "Codex Pilot"); return; }
                 var app = new Application();
-                app.Run(new Setup().window);
+                if (args.Length == 0) app.Run(new Setup().window);
+                else
+                {
+                    int pid;
+                    if (args.Length != 3 || args[0] != "--update" || !int.TryParse(args[1], out pid) ||
+                        pid <= 0 || !Regex.IsMatch(args[2], @"\A[0-9a-f]{32}\z")) return;
+                    app.Run(new Setup(pid, args[2]).window);
+                }
             }
         }
         catch (Exception ex) { MessageBox.Show(ex.GetBaseException().Message, "Codex Pilot"); }

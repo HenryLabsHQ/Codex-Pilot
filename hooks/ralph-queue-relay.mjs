@@ -269,9 +269,15 @@ function check(s, cfg, id, row, turn, message, source) {
     // when the original (turn | 0) fingerprint differs from the new one.
     if (!previous && s.lastTurnId === turn &&
         (s.recoveredTurn === turn || s.recoveredQuota === digest(turn + "|0"))) return { skip: true };
-    if ((deadline && deadline > Date.now()) || (!deadline && !manual)) return pause("quota", deadline, occurrence);
+    // Only a confirmation tied to this exact turn can move a known reset
+    // forward. A normal resume key, or one from another turn, cannot.
+    const confirmed = manual && t.confirmQuotaTurn === turn && t.confirmQuotaUntil === deadline;
+    const early = !deadline || deadline > Date.now();
+    const proxy = early && observed && row.proxyRecovered === true;
+    if (early && !proxy && !confirmed && (deadline || !manual))
+      return pause("quota", deadline, occurrence);
     if (source === "hook" || row.status === "running") return { skip: true };
-    return { recover: true, quotaKey: occurrence, manual, key };
+    return { recover: true, quotaKey: occurrence, manual, key, early, proxy: proxy && !manual };
   }
   if (!hookRunning && (row.status !== "idle" || row.lastEventType !== "task_complete")) return { skip: true };
   // A successful manual retry may leave the previous terminal record visible
@@ -333,7 +339,9 @@ export function reserve(id, turn, message, active, source, runId, observed, row)
       if (s.pending.sending || source !== "hook" || turn === s.pending.turn) return;
     }
     if (sameTurn && !followup && !gate.manual && !gate.recover) return;
-    if (s.pauseReason && (s.pauseTurn !== turn || gate.manual || gate.recover)) {
+    // Keep a live quota pause until the last evidence check at dispatch.
+    // In particular, do not discard a CLI deadline or a one-shot confirmation.
+    if (s.pauseReason && (s.pauseTurn !== turn || (!gate.recover && gate.manual))) {
       clearPause(s);
       s.similarity = null;
       s.stallCount = s.similarCount = 0;
@@ -353,7 +361,8 @@ export function reserve(id, turn, message, active, source, runId, observed, row)
     const milliseconds = kind === "daemon" ? 0 : Math.max(kind === "relay" ? 3000 : 0, wait * 1000);
     s.pending = { token: randomUUID(), runId, turn, event, stop: digest(phrase(cfg, id)), kind, streak, inline,
       due: Date.now() + milliseconds, expires: Date.now() + milliseconds + 30000,
-      manual: !!gate.manual, resumeKey: gate.key, recover: !!gate.recover, quotaKey: gate.quotaKey || "" };
+      manual: !!gate.manual, resumeKey: gate.key, recover: !!gate.recover, quotaKey: gate.quotaKey || "",
+      early: !!gate.early, proxy: !!gate.proxy };
     return s.pending;
   });
 }
@@ -394,8 +403,14 @@ function resolveExe(cfg) {
 
 function success(s, p) {
   clearPause(s);
+  // An immediately rejected retry can have a new Codex turn ID. Never
+  // repeatedly retry it based on the very same proxy traffic.
+  if (p.early) s.proxyRetried = true;
+  else delete s.proxyRetried;
   s.resumeKey = p.resumeKey;
   if (p.recover) {
+    s.similarity = null;
+    s.stallCount = s.similarCount = 0;
     s.recoveredQuota = p.quotaKey;
     s.recoveredTurn = p.turn;
   }
@@ -443,10 +458,9 @@ export function dispatch(id, token, kind) {
     }
     const gate = check(s, cfg, id, row, p.turn, row.lastAssistantMessage || "", kind === "inline" ? "hook" : "daemon");
     const bypass = p.manual && !row.approvalRequired && ["completed","needs_input","stalled"].includes(gate.reason);
-    const confirmedQuota = p.recover && p.manual && gate.reason === "quota" && !gate.when;
-    if (gate.reason && !bypass && !confirmedQuota)
+    if (gate.reason && !bypass)
       return setPause(s, id, gate.reason, p.turn, gate.key, gate.when, gate.quota);
-    if (gate.skip || (gate.recover && !p.recover)) {
+    if (gate.skip || !!gate.recover !== p.recover || (p.recover && gate.quotaKey !== p.quotaKey)) {
       delete s.pending;
       return null;
     }
@@ -456,7 +470,8 @@ export function dispatch(id, token, kind) {
     if (!prompt) return setPause(s, id, "queue_failed", p.turn, p.resumeKey);
     if (kind === "inline") success(s, p);
     else { p.sending = true; p.expires = Date.now() + 90000; }
-    return { prompt, cfg, runId: p.runId, resume: kind === "relay" || p.recover || p.manual };
+    return { prompt, cfg, runId: p.runId, resume: kind === "relay" || p.recover || p.manual,
+      proxy: gate.proxy, confirmed: gate.manual && gate.recover };
   });
   if (!job) return null;
   if (kind === "inline") {
@@ -490,7 +505,8 @@ export function dispatch(id, token, kind) {
     }
     return null;
   });
-  log(ok ? "QUEUE_CONTINUE" : "QUEUE_FAILED", id, "code=" + (res.error?.code || res.status));
+  log(ok ? "QUEUE_CONTINUE" : "QUEUE_FAILED", id, "code=" + (res.error?.code || res.status) +
+      (job.proxy ? " recovery=proxy" : job.confirmed ? " recovery=confirmed" : ""));
   return null;
 }
 
