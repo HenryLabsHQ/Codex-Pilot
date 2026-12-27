@@ -15,6 +15,8 @@ INDEX_FILE = CODEX_HOME / "session_index.jsonl"
 CONFIG_FILE = CODEX_HOME / "ralph-loop-config.json"
 STATE_FILE = CODEX_HOME / "hooks" / "ralph-state.json"
 CACHE_FILE = CODEX_HOME / "hooks" / ".ralph-tail-cache-v1.json"
+# Old indexes can point at an empty limits record instead of the useful one.
+INDEX_REVISION = 2
 MAX_SCAN = 8 * 1024 * 1024
 MAX_LINE = 2 * 1024 * 1024
 TOKEN_FIELDS = {"total_tokens": "totalTokens", "input_tokens": "inputTokens",
@@ -110,7 +112,55 @@ def exhausted_reset(rates):
     return max(exhausted) if exhausted and all(exhausted) else 0
 
 
-def quota_error(payload, stamp):
+MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+RETRY_CLOCK = re.compile(
+    r"\btry again at\s+(?:(?P<mon>[a-z]{3})\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?,"
+    r"\s+(?P<year>\d{4})\s+)?(?P<hour>\d{1,2}):(?P<minute>\d{2})\s*(?P<ampm>am|pm)\b"
+    r"[.。!！]?\s*$", re.I)
+RETRY_CLOCK_ZH = re.compile(
+    r"(?:请(?:在|于)|可(?:在|于)|重试时间[：:])\s*(?P<hour>\d{1,2})[:：](?P<minute>\d{2})"
+    r"\s*(?:之?后)?\s*(?:再试|重试|再次尝试)")
+
+
+def message_reset(messages, observed_at, window_reset=0):
+    """Decode Codex's local clock on the error date, never on the polling date.
+
+    The client drops seconds in the displayed retry time. Use precise telemetry
+    for that minute when present, otherwise wait until the minute has ended.
+    Only call this for an actual quota error, never ordinary conversation text.
+    """
+    if not observed_at:
+        return 0
+    candidates = set()
+    for message in messages:
+        for pattern in (RETRY_CLOCK, RETRY_CLOCK_ZH):
+            for match in pattern.finditer(message[-1024:]):
+                try:
+                    fields = match.groupdict()
+                    event = datetime.fromtimestamp(observed_at / 1000)
+                    year, month, day = event.year, event.month, event.day
+                    if fields.get("mon"):
+                        year, day = int(fields["year"]), int(fields["day"])
+                        month = MONTHS.index(fields["mon"].lower()) + 1
+                    hour, minute = int(fields["hour"]), int(fields["minute"])
+                    if fields.get("ampm"):
+                        if not 1 <= hour <= 12:
+                            continue
+                        hour = hour % 12 + (12 if fields["ampm"].lower() == "pm" else 0)
+                    local = datetime(year, month, day, hour, minute)
+                    # Skip nonexistent clock times. In a repeated hour, wait for
+                    # the later occurrence to avoid a premature retry.
+                    stamps = [int(local.replace(fold=fold).timestamp()) for fold in (0, 1)]
+                    start = max(s for s in stamps if datetime.fromtimestamp(s) == local) * 1000
+                    end = start + 60000
+                    if observed_at < end <= observed_at + 366 * 86400000:
+                        candidates.add(window_reset if max(observed_at, start) <= window_reset < end else end)
+                except (ValueError, OSError, OverflowError):
+                    continue
+    return next(iter(candidates)) if len(candidates) == 1 else 0
+
+
+def quota_error(payload, stamp, window_reset=0):
     """Only explicit errors qualify. A 429, a chat message or a full gauge alone does not."""
     parts = [payload]
     codes, messages, resets = [], [], []
@@ -141,13 +191,14 @@ def quota_error(payload, stamp):
             resets.append(observed_at + seconds * 1000)
         resets.append(exhausted_reset(as_dict(part.get("rate_limits"))))
     normalized = {re.sub("[_-]", "", s.lower()) for s in codes}
-    if normalized & {"usagelimitexceeded", "usagelimitreached", "usagelimit", "quotaexceeded",
-                     "insufficientquota", "usagequotaexceeded", "creditsexhausted", "creditbalanceexhausted"}:
-        return "usage_limit", max(resets)
-    if any(re.search(r"\b(?:you(?:'ve| have) hit your usage limit|usage limit (?:reached|exceeded)|"
-                     r"exceeded your current quota)\b|(?:已达到|已超出)(?:你的|您的)?(?:用量|使用量)上限", m, re.I)
-           for m in messages):
-        return "usage_limit", max(resets)
+    known = normalized & {"usagelimitexceeded", "usagelimitreached", "usagelimit", "quotaexceeded",
+                          "insufficientquota", "usagequotaexceeded", "creditsexhausted", "creditbalanceexhausted"}
+    if known or any(re.search(r"\b(?:you(?:['’]ve| have) hit your usage limit|usage limit (?:reached|exceeded)|"
+                              r"exceeded your current quota)\b|(?:已达到|已超出)(?:你的|您的)?(?:用量|使用量|使用)上限",
+                              m, re.I) for m in messages):
+        # A proxy may report a pool reset earlier than the last individual
+        # account's window. The error describes the rejected request itself.
+        return "usage_limit", max(resets, default=0) or message_reset(messages, observed_at, window_reset)
     return "", 0
 
 
@@ -201,8 +252,14 @@ def summarize(records, phrase):
             if last is not None:
                 result["lastTokens"] = last
                 offsets["delta"] = pos
-            if isinstance(payload.get("rate_limits"), dict):
-                window_reset = exhausted_reset(payload["rate_limits"])
+            rates = as_dict(payload.get("rate_limits"))
+            # A final token_count often has primary=null and secondary=null.
+            # Keep the previous usable record for this turn, including its
+            # offset for incremental reads. A real non-full sample supersedes it.
+            if (not tid or not current or tid == current) and any(
+                    type(as_dict(rates.get(k)).get("used_percent")) in (int, float)
+                    for k in ("primary", "secondary")):
+                window_reset = exhausted_reset(rates)
                 offsets["limits"] = pos
                 if result["quotaLimited"] and not result["quotaResetAt"]:
                     result["quotaResetAt"] = window_reset
@@ -229,7 +286,7 @@ def summarize(records, phrase):
             offsets["terminal"] = pos
         elif kind in ("error", "turn_failed", "task_failed", "usage_limit_reached", "usage_limit_exceeded") or (
                 kind == "task_complete" and (payload.get("error") or payload.get("status") == "failed")):
-            reason, reset = quota_error(payload, stamp)
+            reason, reset = quota_error(payload, stamp, window_reset)
             result.update(status="limited" if reason else "error", lastTurnId=current, lastEventTime=stamp,
                           lastEventType=kind, quotaLimited=bool(reason), quotaReason=reason,
                           quotaResetAt=(reset or window_reset) if reason else 0, approvalRequired=False,
@@ -320,7 +377,7 @@ def recent_records(stream, size):
 def read_records(stream, size, stat, old):
     previous = count(old.get("size"))
     marks = as_dict(old.get("offsets"))
-    if (previous is not None and previous <= size and size - previous <= MAX_SCAN
+    if (old.get("revision") == INDEX_REVISION and previous is not None and previous <= size and size - previous <= MAX_SCAN
             and (size != previous or old.get("mtime") == stat.st_mtime_ns)
             and len(marks) <= 12 and all(count(x) is not None and x < previous for x in marks.values())
             and fingerprint(stream, previous) == old.get("signature")):
@@ -360,7 +417,7 @@ def inspect_rollout_tail(rollout, stop_phrase="", cache=None):
             stream.seek(max(0, size - 1))
             if stream.read(1) == b"\n":
                 if cache is not None:
-                    cache[key] = dict(size=size, mtime=stat.st_mtime_ns, offsets=marks,
+                    cache[key] = dict(revision=INDEX_REVISION, size=size, mtime=stat.st_mtime_ns, offsets=marks,
                                       signature=fingerprint(stream, size))
             else:
                 if cache is not None:

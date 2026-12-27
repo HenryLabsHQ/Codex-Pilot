@@ -4,7 +4,7 @@
 
 **在一个窗口里管理多个 Codex 对话。该继续时续跑，该你决定时停下。**
 
-[![下载 Windows x64 测试版](https://img.shields.io/badge/Windows_x64-下载测试版-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.1/CodexPilot-Setup.exe)
+[![下载 Windows x64 测试版](https://img.shields.io/badge/Windows_x64-下载测试版-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.2/CodexPilot-Setup.exe)
 [![MIT 许可证](https://img.shields.io/badge/License-MIT-606068?style=for-the-badge)](LICENSE)
 
 [English](README.md) · [发布说明](https://github.com/HenryLabsHQ/Codex-Pilot/releases) · [反馈问题](https://github.com/HenryLabsHQ/Codex-Pilot/issues)
@@ -18,8 +18,14 @@
 ## 三步开始
 
 1. **准备 Codex。** 在 Windows 10 或 11 的 64 位电脑上登录 Codex，并打开一个测试对话。需要默认的 `%USERPROFILE%\.codex` 目录和支持 `codex queue --resume` 的本地程序。
-2. **[下载并双击安装包](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.1/CodexPilot-Setup.exe)。** 安装器会检查 Python 3.9+ 和 Node.js 18+。缺少组件时，会先征得同意再调用 WinGet。安装后重启 Codex，在 Hooks 设置中查看 Stop 命令，自行决定是否信任。测试版暂未数字签名，发布页附有 SHA-256 校验值。
+2. **[下载并双击安装包](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.2/CodexPilot-Setup.exe)。** 安装器会检查 Python 3.9+ 和 Node.js 18+。缺少组件时，会先征得同意再调用 WinGet。安装后重启 Codex，在 Hooks 设置中查看 Stop 命令，自行决定是否信任。测试版暂未数字签名，发布页附有 SHA-256 校验值。
 3. **从桌面打开 Codex Pilot。** 勾选测试对话，保存指令，首次建议把「最大轮数」设为 2，再点「启动守护」。最小化后仍可运行。点击「停止守护」或关闭窗口即可停止新的续跑，已提交的任务会留在 Codex。
+
+## 从 Beta 1 升级
+
+先停止守护，退出 Pilot，再运行新版安装包。模板、指令和勾选记录都会保留。如果之前手动恢复过对话，先看一下队列，再启动守护。
+
+Beta 2 能读出 Codex 额度错误里的重试时间，代理发来的空记录也不会再覆盖有效时间。只有时分、没有秒数时，会等这一分钟结束再尝试。单独的 HTTP 429 不会触发续跑。
 
 ## 它什么时候会停
 

@@ -13,8 +13,8 @@ using System.Windows.Threading;
 [assembly: System.Reflection.AssemblyCompany("HenryLabsHQ")]
 [assembly: System.Reflection.AssemblyProduct("Codex Pilot")]
 [assembly: System.Reflection.AssemblyDescription("Unofficial Windows companion for local Codex threads")]
-[assembly: System.Reflection.AssemblyVersion("2.1.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("2.1.0-beta.1")]
+[assembly: System.Reflection.AssemblyVersion("2.1.0.1")]
+[assembly: System.Reflection.AssemblyInformationalVersion("2.1.0-beta.2")]
 namespace CodexRalphController
 {
     internal static class Program

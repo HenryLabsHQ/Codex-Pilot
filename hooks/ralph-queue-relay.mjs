@@ -264,6 +264,11 @@ function check(s, cfg, id, row, turn, message, source) {
       previous && s.pauseReason === "quota" ? Number(s.pauseUntil || 0) : 0);
     const occurrence = observed ? quotaKey : s.quotaKey;
     if (occurrence && s.recoveredQuota === occurrence) return { skip: true };
+    // Re-reading the same rejected turn after an upgrade can reveal a reset
+    // timestamp that was once unknown. It is still the same recovery, even
+    // when the original (turn | 0) fingerprint differs from the new one.
+    if (!previous && s.lastTurnId === turn &&
+        (s.recoveredTurn === turn || s.recoveredQuota === digest(turn + "|0"))) return { skip: true };
     if ((deadline && deadline > Date.now()) || (!deadline && !manual)) return pause("quota", deadline, occurrence);
     if (source === "hook" || row.status === "running") return { skip: true };
     return { recover: true, quotaKey: occurrence, manual, key };
@@ -390,7 +395,10 @@ function resolveExe(cfg) {
 function success(s, p) {
   clearPause(s);
   s.resumeKey = p.resumeKey;
-  if (p.recover) s.recoveredQuota = p.quotaKey;
+  if (p.recover) {
+    s.recoveredQuota = p.quotaKey;
+    s.recoveredTurn = p.turn;
+  }
   s.count = Number(s.count || 0) + 1;
   s.lastStopAt = Date.now();
   s.lastTurnId = p.turn;

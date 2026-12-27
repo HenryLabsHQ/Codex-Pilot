@@ -1,5 +1,6 @@
 import concurrent.futures
 import contextlib
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -298,6 +299,38 @@ class Hooks(unittest.TestCase):
             self.save()
             daemon.wait(timeout=6)
 
+    def test_existing_unknown_proxy_pauses_recover_once_per_thread(self):
+        # Simulate sessions that were already paused before the helper upgrade.
+        self.cfg["threads"].update({k:dict(enabled=True, maxLoops=0) for k in ("B", "0")})
+        self.save()
+        stamp = datetime(2023, 1, 5, 3, 40).astimezone().isoformat()
+        sessions = {}
+        for i, tid in enumerate(("A", "B", "0")):
+            sessions[tid] = dict(pauseReason="quota", pauseTurn="t1", pauseUntil=0, resumeKey="", count=0)
+            events = [dict(type="task_started", turn_id="t1"),
+                      dict(type="token_count", rate_limits=dict(primary=dict(
+                           used_percent=99 if i==1 else 100,
+                           resets_at=int(datetime(2023, 1, 5, 9, 31, 23).timestamp())))),
+                      dict(type="token_count", rate_limits=dict(primary=None, secondary=None)),
+                      dict(type="task_complete", turn_id="t1", error={
+                           "codex_error_info":"usage_limit_exceeded",
+                           "message":"You’ve hit your usage limit. Try again at " +
+                                     ("9:31 AM." if i==0 else "6:25 AM.")})]
+            (self.home / (tid+".jsonl")).write_text("".join(
+                json.dumps(dict(timestamp=stamp, type="event_msg", payload=e))+"\n" for e in events),encoding="utf8")
+        (self.hooks/"ralph-state.json").write_text(json.dumps(dict(sessions=sessions)),encoding="utf8")
+        daemon = subprocess.Popen([NODE,self.hooks/"ralph-daemon.mjs"], **self.opts)
+        try:
+            self.wait(lambda: all(self.state(t).get("count")==1 for t in sessions), seconds=24)
+            for tid in sessions:
+                self.assertFalse(self.state(tid).get("pauseReason"))
+                self.assertEqual(self.hook(tid, sync=False), {})
+            self.assertCountEqual(self.calls(), [["--thread", tid, "--message", "abc", "--resume"] for tid in sessions])
+        finally:
+            self.cfg["enabled"] = False
+            self.save()
+            daemon.wait(timeout=7)
+
     def test_unknown_quota_and_generic_error(self):
         self.trace([dict(type="task_started",turn_id="t1"),
                     dict(type="error",turn_id="t1",codex_error_info="usage_limit_exceeded")])
@@ -349,6 +382,35 @@ class Hooks(unittest.TestCase):
         self.assertEqual(self.state()["count"],2)
         self.assertEqual(self.calls()[-1][-1],"--resume")
         self.assertFalse(self.state().get("pauseReason"))
+
+    def test_manual_recovery_is_not_replayed_when_reset_becomes_readable(self):
+        self.trace([dict(type="task_started",turn_id="t1"),
+                    dict(type="error",turn_id="t1",codex_error_info="usage_limit_exceeded")])
+        self.dispatch_now()
+        self.cfg["threads"]["A"]["resumeKey"] = "already-approved"
+        self.save()
+        self.dispatch_now()
+        self.assertEqual(len(self.calls()), 1)
+        # An old manual resume was successful, but the next turn has yet to
+        # appear. Resolving the timestamp on upgrade must not trigger a replay.
+        self.trace([dict(type="task_started",turn_id="t1"),
+                    dict(type="error",turn_id="t1",codex_error_info="usage_limit_exceeded",
+                         resets_at=1609459200)])
+        self.dispatch_now()
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.state()["count"], 1)
+        # Also cover a pre-upgrade state file, which had no recoveredTurn.
+        statefile = self.hooks / "ralph-state.json"
+        snapshot = json.loads(statefile.read_text(encoding="utf8"))
+        snapshot["sessions"]["A"].pop("recoveredTurn", None)
+        statefile.write_text(json.dumps(snapshot), encoding="utf8")
+        self.dispatch_now()
+        self.assertEqual(len(self.calls()), 1)
+        self.trace([dict(type="task_started",turn_id="t2"),
+                    dict(type="error",turn_id="t2",codex_error_info="usage_limit_exceeded",
+                         resets_at=1609459500)])
+        self.dispatch_now()
+        self.assertEqual(len(self.calls()), 2)
 
     def test_cli_failure_pauses_no_automatic_retry(self):
         self.trace([dict(type="task_complete",turn_id="t1",last_agent_message="work")])

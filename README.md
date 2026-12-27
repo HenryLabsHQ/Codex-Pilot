@@ -4,7 +4,7 @@
 
 **Keep several Codex threads moving without sending “continue” to each one.**
 
-[![Download for Windows x64](https://img.shields.io/badge/Windows_x64-Download_beta-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.1/CodexPilot-Setup.exe)
+[![Download for Windows x64](https://img.shields.io/badge/Windows_x64-Download_beta-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.2/CodexPilot-Setup.exe)
 [![MIT license](https://img.shields.io/badge/License-MIT-606068?style=for-the-badge)](LICENSE)
 
 [简体中文](README.zh-CN.md) · [Release notes](https://github.com/HenryLabsHQ/Codex-Pilot/releases) · [Report a bug](https://github.com/HenryLabsHQ/Codex-Pilot/issues)
@@ -18,8 +18,14 @@ One thread is fixing a layout. Another is running tests. A third needs your appr
 ## Get started in three steps
 
 1. Install and sign in to Codex on 64-bit Windows 10 or 11. Pilot uses the default `%USERPROFILE%\.codex` profile. It needs a local `codex.exe` supporting `queue --thread --message --resume`. Check with `codex queue --help` if needed.
-2. [Download **CodexPilot-Setup.exe**](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.1/CodexPilot-Setup.exe) and double-click it. Setup checks Python 3.9+ with SQLite and Node.js 18+. It asks before using WinGet to install missing tools. This beta is unsigned. A SHA-256 checksum is attached to the release. Restart Codex and review the Stop hook in its Hooks settings. Setup leaves hook trust decisions to you. The desktop monitor can also detect idle threads through local records.
+2. [Download **CodexPilot-Setup.exe**](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.2/CodexPilot-Setup.exe) and double-click it. Setup checks Python 3.9+ with SQLite and Node.js 18+. It asks before using WinGet to install missing tools. This beta is unsigned. A SHA-256 checksum is attached to the release. Restart Codex and review the Stop hook in its Hooks settings. Setup leaves hook trust decisions to you. The desktop monitor can also detect idle threads through local records.
 3. Open **Codex Pilot** from the desktop. It starts paused. Select a low-risk test thread, save its prompt, set **Max turns** to 2 for a first run, then choose **Start**. Minimize to keep monitoring. **Stop** or close the window to end monitoring. Already submitted work remains in Codex.
+
+## Upgrading from Beta 1
+
+Stop monitoring, exit Pilot and run the new installer. Saved prompts and selections are retained. Start monitoring again when ready. Check your queue first if you resumed a thread yourself.
+
+Beta 2 reads retry times from Codex quota errors and preserves the last useful limit reading when a proxy sends an empty update. With only a clock time, Pilot waits until that minute ends. A generic HTTP 429 never triggers a follow-up on its own.
 
 ## How it decides
 

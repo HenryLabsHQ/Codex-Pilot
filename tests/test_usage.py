@@ -1,5 +1,6 @@
 """Offline rollout fixtures only. Never read the signed-in user's Codex home."""
 import contextlib
+from datetime import datetime
 import importlib.util
 import json
 from pathlib import Path
@@ -91,6 +92,59 @@ class Inventory(unittest.TestCase):
         self.write(event("task_started", turn_id="next"), append=True)
         self.assertEqual(self.read()["status"], "running")
         self.assertEqual(self.read()["quotaResetAt"], 0)
+
+    def test_provider_reset_text_and_empty_final_snapshot(self):
+        def ms(hour, minute, second=0):
+            return int(datetime(2026, 1, 2, hour, minute, second).timestamp()) * 1000
+        stamp = datetime(2026, 1, 2, 2, 12, 15).astimezone().isoformat()
+        clock = "You’ve hit your usage limit. Try again at 6:25 AM."
+        full = usage(rates=dict(primary=dict(used_percent=100, resets_at=ms(9, 31, 23)//1000)))
+        empty = usage(rates=dict(limit_id="premium", primary=None, secondary=None))
+        def failure(message):
+            return dict(event("task_complete", turn_id="synthetic-turn", error=dict(message=message)),
+                        timestamp=stamp)
+        self.write(self.start, full, empty, failure("You’ve hit your usage limit. Try again later."))
+        self.assertEqual(self.read()["quotaResetAt"], ms(9, 31, 23))
+        # The old index discarded the last useful limits record. Simulate an upgrade.
+        index = next(iter(self.cache.values()))
+        index.pop("revision")
+        index["offsets"].pop("limits")
+        self.assertEqual(self.read()["quotaResetAt"], ms(9, 31, 23))
+        self.assertEqual(self.read()["quotaResetAt"], ms(9, 31, 23))
+        self.write(self.start, full, empty, failure("You’ve hit your usage limit. Upgrade or try again at 9:31 AM."))
+        self.assertEqual(self.read()["quotaResetAt"], ms(9, 31, 23))
+        self.write(self.start, full, empty, failure(clock))
+        self.assertEqual(self.read()["quotaResetAt"], ms(6, 26))
+        self.write(self.start, full, usage(rates=dict(primary=dict(used_percent=99))), empty,
+                   failure("You’ve hit your usage limit. Try again later."))
+        self.assertEqual(self.read()["quotaResetAt"], 0)
+        self.write(self.start, empty, failure(clock))
+        self.assertEqual(self.read()["quotaResetAt"], ms(6, 26))
+        self.write(event("task_started", turn_id="other"), event("error", code="usage_limit_reached"), append=True)
+        self.assertEqual(self.read()["quotaResetAt"], 0)
+
+    def test_retry_clock_dates_and_negative_cases(self):
+        check = self.m.quota_error
+        stamp = datetime(2026, 1, 2, 3, 44, 0).astimezone().isoformat()
+        def at(day, h, m):
+            return int(datetime(2026, 1, day, h, m).timestamp()) * 1000
+        for msg, expected in [
+            ("Try again at 12:01 PM.", at(2, 12, 2)),
+            ("Try again at Jan 3rd, 2026 12:01 AM.", at(3, 0, 2)),
+            ("Try again at Jan 3rd, 2026 11:59 PM.", at(4, 0, 0)),
+            ("Try again at 6:25\u202fAM.", at(2, 6, 26)),
+            ("Try again at 13:17 AM.", 0), ("Try again at 2:05 AM.", 0),
+            ("Try again later.", 0), ("Try again at 8:15 AM UTC.", 0),
+            ("请于 08:17 后重试。", at(2, 8, 18))]:
+            self.assertEqual(check(dict(code="usage_limit_reached", message=msg), stamp)[1], expected, msg)
+        self.assertEqual(check(dict(message="你已达到使用上限。请稍后再试"), stamp), ("usage_limit", 0))
+        self.assertEqual(check(dict(code="rate_limit_exceeded", message="429 Try again at 7:12 AM."), stamp), ("", 0))
+        self.assertEqual(check(dict(code="usage_limit_exceeded", message="Try again at 7:12 AM."), "")[1], 0)
+        self.assertEqual(check(dict(code="usage_limit_exceeded", message="Try again at 7:12 AM.",
+                                    resets_at=at(2, 9, 0)), stamp)[1], at(2, 9, 0))
+        self.write(self.start, event("task_complete", turn_id="synthetic-turn",
+                                    last_agent_message="You’ve hit your usage limit. Try again at 7:12 AM."))
+        self.assertFalse(self.read()["quotaLimited"])
 
     def test_only_real_work_marks_progress(self):
         self.write(self.start, usage(), event("function_call"), event("item_completed", item={"type": "Reasoning"}),

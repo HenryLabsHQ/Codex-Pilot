@@ -12,9 +12,9 @@ using System.Windows.Controls;
 using System.Windows.Markup;
 
 [assembly: AssemblyTitle("Codex Pilot Setup")]
-[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyVersion("2.1.0.1")]
 [assembly: AssemblyCompany("HenryLabsHQ")]
-[assembly: AssemblyInformationalVersion("2.1.0-beta.1")]
+[assembly: AssemblyInformationalVersion("2.1.0-beta.2")]
 [assembly: AssemblyDescription("Per-user installer for Codex Pilot")]
 
 internal sealed class Setup
