@@ -250,7 +250,13 @@ namespace CodexRalphController
             if (row.queued)
                 return Language.Pick("已排队", "Queued");
             if (row.approvalRequired) return T("等待确认", "Approval needed");
-            if (row.status == "running") return Language.Pick("运行中", "Running");
+            if (row.status == "running")
+            {
+                if (Sleeping(row)) return T("休眠至 ", "Sleeping until ") + LocalTime(row.sleepUntil);
+                if (Stale(row)) return T("疑似卡住 · ", "Check thread · ") +
+                    ((Clock - Math.Max(row.lastActivityAt, row.sleepUntil)) / 60000) + T(" 分钟无活动", " min inactive");
+                return Language.Pick("运行中", "Running");
+            }
             if (!string.IsNullOrEmpty(PauseLabel(row))) return PauseLabel(row);
             switch (row.status)
             {
@@ -428,6 +434,7 @@ namespace CodexRalphController
             var ids = rows.Where(r => Picked(r.id)).Select(r => r.name).ToArray();
             B("Guard").ToolTip = on ? Language.Pick("停止后不会撤回已发送的任务", "Stopping leaves submitted tasks in place") : ids.Length == 0 ? Language.Pick("请先勾选对话", "Select a thread first") : Language.Pick("对全部 ", "Monitor all ") + ids.Length + Language.Pick(" 个已勾选对话开启守护\n", " selected threads\n") + string.Join("\n", ids.Take(8));
             L("EngineInfo").Text = (HookInstalled() ? Language.Pick("Stop Hook 已配置", "Stop hook configured") : Language.Pick("未检测到 Stop Hook 配置", "No stop hook configured")) + "    ·    " + (Alive() ? Language.Pick("守护进程运行中", "Monitor running") : Language.Pick("守护进程未启动", "Monitor stopped"));
+            if (prefs != null) UpdateHealthLabel();
         }
     }
 }

@@ -48,7 +48,7 @@ namespace CodexRalphController
             labels["Text009"] = Pick("唤醒已勾选", "Wake selected");
             labels["Text010"] = Pick("对话配置", "Thread");
             labels["Text011"] = Pick("用量统计", "Usage");
-            labels["Text012"] = Pick("运行日志", "Logs");
+            labels["Text012"] = Pick("运行看板", "Activity");
             labels["Text013"] = Pick("待机中", "Idle");
             labels["Text014"] = Pick("启动守护", "Start");
             labels["Text015"] = Pick("English / 中文", "English / 中文");

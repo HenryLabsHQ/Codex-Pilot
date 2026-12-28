@@ -11,6 +11,22 @@ const idle = new Map();
 const startedAt = Date.now();
 let activeRun;
 let lastFailure = 0;
+let lastHealth = 0;
+let healthCode = "";
+let failures = 0;
+let stage = "startup";
+const healthFile = path.join(hooks, "ralph-health.json");
+
+function health(code) {
+  const now = Date.now();
+  if (code === healthCode && now - lastHealth < 15000) return;
+  try {
+    if (readPid()?.pid !== process.pid) return;
+    atomicJSON(healthFile, {pid:process.pid, at:now, code, failures});
+    healthCode = code;
+    lastHealth = now;
+  } catch { /* Status reporting must not interrupt monitoring. */ }
+}
 
 const parentArg = process.argv.indexOf("--parent-pid", 2);
 const parentPid = parentArg < 0 ? 0 : Number(process.argv[parentArg + 1]);
@@ -37,13 +53,19 @@ function snapshot() {
   const res = spawnSync("python", [helper, "watch"], {
     windowsHide: true, encoding: "utf8", timeout: 15000, maxBuffer: 8 * 1024 * 1024,
   });
-  if (res.status !== 0 || !res.stdout) throw new Error("Helper unavailable");
+  if (res.status !== 0 || !res.stdout) {
+    stage = res.error?.code === "ETIMEDOUT" ? "timeout" :
+      res.error?.code === "ENOENT" ? "python" : "inventory";
+    throw new Error("Helper unavailable");
+  }
+  stage = "format";
   const rows = JSON.parse(res.stdout).threads;
   if (!Array.isArray(rows)) throw new Error("Invalid snapshot");
   return rows;
 }
 
 function tick() {
+  stage = "owner";
   if (readPid()?.pid !== process.pid || (parentPid && !processAlive(parentPid))) return stop();
   const cfg = readConfig();
   if (cfg?.enabled !== true) {
@@ -69,8 +91,11 @@ function tick() {
   const selected = new Set(ids);
   for (const id of idle.keys()) if (!selected.has(id)) idle.delete(id);
   if (!ids.length) return;
+  stage = "inventory";
   const byId = new Map(snapshot().map(row => [row.id, row]));
+  stage = "state";
   const state = readState();
+  stage = "queue";
   for (const id of ids) {
     const row = byId.get(id);
     const turn = row?.lastTurnId;
@@ -110,11 +135,18 @@ if (parentPid) setInterval(() => {
   else if (activeRun === undefined && readConfig()?.enabled === true) poll();
 }, 500);
 function poll() {
-  try { tick(); }
+  try {
+    tick();
+    if (failures > 0) log("DAEMON_CHECK_RECOVERED");
+    failures = 0;
+    health("ok");
+  }
   catch {
     idle.clear();
+    failures++;
+    health(stage);
     if (Date.now() - lastFailure > 30000) {
-      log("DAEMON_CHECK_FAILED");
+      log("DAEMON_CHECK_FAILED", "", "stage=" + stage);
       lastFailure = Date.now();
     }
   }

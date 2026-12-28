@@ -88,6 +88,7 @@ namespace CodexRalphController
             SafetyHint();
             Hint();
             RenderSettings();
+            if (N<RadioButton>("LogsTab").IsChecked == true) RefreshLogs();
             B("Expand").ToolTip = large ? T("收起编辑区 (Esc)", "Collapse editor (Esc)") : T("展开编辑区", "Expand editor");
             L("LogFooter").Text = T("最近 120 条记录，仅保存在本机。分享前请检查会话名称和内容。",
                 "The last 120 local entries. Check for sensitive details before sharing.");
@@ -122,7 +123,7 @@ namespace CodexRalphController
                     return T("额度待恢复", "Quota paused");
                 if (time <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
                     return T("已到重置时间", "Reset due");
-                return T("额度重置 ", "Reset ") + DateTimeOffset.FromUnixTimeMilliseconds(time).LocalDateTime.ToString("MM-dd HH:mm");
+                return T("额度重置 ", "Reset ") + LocalTime(time) + "  ·  " + Duration(time - Clock);
             }
             if (r.approvalRequired) return T("等待确认", "Approval needed");
             switch (r.pauseReason)

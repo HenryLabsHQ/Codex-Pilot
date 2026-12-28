@@ -471,7 +471,7 @@ export function dispatch(id, token, kind) {
     if (kind === "inline") success(s, p);
     else { p.sending = true; p.expires = Date.now() + 90000; }
     return { prompt, cfg, runId: p.runId, resume: kind === "relay" || p.recover || p.manual,
-      proxy: gate.proxy, confirmed: gate.manual && gate.recover };
+      proxy: gate.proxy, confirmed: gate.manual && gate.recover, reset: gate.recover, manual: gate.manual };
   });
   if (!job) return null;
   if (kind === "inline") {
@@ -506,7 +506,8 @@ export function dispatch(id, token, kind) {
     return null;
   });
   log(ok ? "QUEUE_CONTINUE" : "QUEUE_FAILED", id, "code=" + (res.error?.code || res.status) +
-      (job.proxy ? " recovery=proxy" : job.confirmed ? " recovery=confirmed" : ""));
+      (job.proxy ? " recovery=proxy" : job.confirmed ? " recovery=confirmed" :
+        job.reset ? " recovery=reset" : job.manual ? " recovery=manual" : ""));
   return null;
 }
 

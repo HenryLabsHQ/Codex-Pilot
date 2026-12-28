@@ -392,7 +392,15 @@
         </StackPanel>
        </DockPanel>
       </Border>
+      <TextBlock Name="DesktopHeading" Style="{StaticResource Section}" Margin="0,24,0,11"/>
+      <Border Background="{DynamicResource Side}" CornerRadius="17" Padding="21,6">
+       <StackPanel Name="DesktopOptions"/>
+      </Border>
       <TextBlock Name="SettingsFeedback" Style="{StaticResource Quiet}" TextWrapping="Wrap" Margin="1,15,0,0"/>
+      <DockPanel Margin="0,14,0,0">
+       <Button Name="SettingsReport" DockPanel.Dock="Right" Style="{StaticResource Soft}" Margin="14,0,0,0"/>
+       <TextBlock Name="PrivacyHint" Style="{StaticResource Quiet}" TextWrapping="Wrap"/>
+      </DockPanel>
      </StackPanel>
     </ScrollViewer>
     <Grid Grid.Row="2" x:Name="UsagePage" Margin="28,24,28,21" Visibility="Collapsed">
@@ -425,16 +433,35 @@
      </ScrollViewer><TextBlock x:Name="NoUsage" Visibility="Collapsed" HorizontalAlignment="Center" Style="{StaticResource Quiet}" Text="{DynamicResource Text065}"/></Grid>
      <TextBlock Grid.Row="4" TextWrapping="Wrap" Style="{StaticResource Quiet}" FontSize="12" Margin="0,14,0,0" Text="{DynamicResource Text066}"/>
     </Grid>
-    <Grid Grid.Row="2" x:Name="LogPage" Margin="34,26,34,24" Visibility="Collapsed">
-     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-     <DockPanel Margin="0,0,0,20">
+    <Grid Grid.Row="2" x:Name="LogPage" Margin="28,23,28,19" Visibility="Collapsed">
+     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <DockPanel Margin="0,0,0,18">
+      <Button Name="ReportIssue" Style="{StaticResource Primary}" DockPanel.Dock="Right" FontSize="13" Height="36" Margin="9,0,0,0"/>
       <Button x:Name="Folder" Style="{StaticResource Soft}" DockPanel.Dock="Right"><StackPanel Orientation="Horizontal" VerticalAlignment="Center"><Viewbox Width="17" Height="17" Margin="0,0,6,0"><Canvas Width="24" Height="24"><Path Style="{StaticResource Glyph}" Data="M3 18 V6 Q3 4 5 4 H10 L12 7 H19 Q21 7 21 9 V18 Q21 20 19 20 H5 Q3 20 3 18 Z" /></Canvas></Viewbox><TextBlock Text="{DynamicResource Text067}" VerticalAlignment="Center"/></StackPanel></Button>
       <StackPanel><TextBlock FontSize="23" FontWeight="DemiBold" Text="{DynamicResource Text012}"/><TextBlock x:Name="EngineInfo" Margin="0,7,0,0" Style="{StaticResource Quiet}"/></StackPanel>
      </DockPanel>
-     <Border Grid.Row="1" Style="{StaticResource Field}" CornerRadius="15" Padding="18,16,8,16">
+     <Border Grid.Row="1" Background="{DynamicResource Side}" CornerRadius="16" Padding="18,16" Margin="0,0,0,15">
+      <UniformGrid Columns="4">
+       <StackPanel><TextBlock Name="TimeLabel" Style="{StaticResource Quiet}"/><TextBlock Name="TimeMetric" FontSize="21" FontWeight="DemiBold" Margin="0,5,0,0"/></StackPanel>
+       <StackPanel><TextBlock Name="RunsLabel" Style="{StaticResource Quiet}"/><TextBlock Name="RunsMetric" FontSize="21" FontWeight="DemiBold" Margin="0,5,0,0"/></StackPanel>
+       <StackPanel><TextBlock Name="RecoveredLabel" Style="{StaticResource Quiet}"/><TextBlock Name="RecoveredMetric" FontSize="21" FontWeight="DemiBold" Margin="0,5,0,0"/></StackPanel>
+       <StackPanel><TextBlock Name="DoneLabel" Style="{StaticResource Quiet}"/><TextBlock Name="DoneMetric" FontSize="21" FontWeight="DemiBold" Margin="0,5,0,0"/></StackPanel>
+      </UniformGrid>
+     </Border>
+     <Border Grid.Row="2" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="14" Padding="16,12" Margin="0,0,0,12">
+      <StackPanel>
+       <TextBlock Name="WatchSummary" FontWeight="DemiBold" TextWrapping="Wrap"/>
+       <TextBlock Name="Diagnostic" Style="{StaticResource Quiet}" Margin="0,5,0,0" TextWrapping="Wrap" LineHeight="19" MaxHeight="58" TextTrimming="CharacterEllipsis"/>
+      </StackPanel>
+     </Border>
+     <DockPanel Grid.Row="3" Margin="0,0,0,9">
+      <Button Name="RawLog" DockPanel.Dock="Right" Style="{StaticResource Ghost}"/>
+      <TextBlock Name="HistoryTitle" Style="{StaticResource Section}"/>
+     </DockPanel>
+     <Border Grid.Row="4" Style="{StaticResource Field}" CornerRadius="15" Padding="18,14,8,14">
       <TextBox x:Name="LogText" FontFamily="Cascadia Mono, Consolas, Microsoft YaHei UI" FontSize="13" TextBlock.LineHeight="21" TextWrapping="Wrap" IsReadOnly="True" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="{DynamicResource Text012}"/>
      </Border>
-     <TextBlock Grid.Row="2" Name="LogFooter" Style="{StaticResource Quiet}" Text="{DynamicResource Text068}" Margin="0,18,0,0"/>
+     <TextBlock Grid.Row="5" Name="LogFooter" Style="{StaticResource Quiet}" TextWrapping="Wrap" Text="{DynamicResource Text068}" Margin="0,12,0,0"/>
     </Grid>
    </Grid>
    <Grid x:Name="Overlay" Grid.ColumnSpan="2" Visibility="Collapsed" Background="#65000000" shell:WindowChrome.IsHitTestVisibleInChrome="True">

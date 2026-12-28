@@ -271,6 +271,13 @@ def execute(removing):
     home, app, link = locations()
     with exclusive(home):
         transact(home, app, link, removing)
+        if removing:
+            # Remove only our exact per-user startup entry, never another command.
+            with contextlib.suppress(OSError):
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run",
+                                    0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+                    if winreg.QueryValueEx(key, "CodexPilot")[0] == f'"{app / EXE}" --startup':
+                        winreg.DeleteValue(key, "CodexPilot")
 
 
 def main():

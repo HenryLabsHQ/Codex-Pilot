@@ -13,8 +13,8 @@ using System.Windows.Threading;
 [assembly: System.Reflection.AssemblyCompany("HenryLabsHQ")]
 [assembly: System.Reflection.AssemblyProduct("Codex Pilot")]
 [assembly: System.Reflection.AssemblyDescription("Unofficial Windows companion for local Codex threads")]
-[assembly: System.Reflection.AssemblyVersion("2.1.0.3")]
-[assembly: System.Reflection.AssemblyInformationalVersion("2.1.0-beta.3")]
+[assembly: System.Reflection.AssemblyVersion("2.1.0.4")]
+[assembly: System.Reflection.AssemblyInformationalVersion("2.1.0-beta.4")]
 namespace CodexRalphController
 {
     internal static class Program
@@ -27,6 +27,12 @@ namespace CodexRalphController
             {
                 if (!first)
                 {
+                    try
+                    {
+                        using (var signal = System.Threading.EventWaitHandle.OpenExisting(Controller.RestoreEvent))
+                            if (signal.Set()) return;
+                    }
+                    catch (System.Threading.WaitHandleCannotBeOpenedException) { }
                     var self = Process.GetCurrentProcess();
                     foreach (var p in Process.GetProcessesByName(self.ProcessName))
                         if (p.Id != self.Id && p.SessionId == self.SessionId && p.MainWindowHandle != IntPtr.Zero)
@@ -127,6 +133,7 @@ namespace CodexRalphController
             WireEditor();
             WirePilot();
             WireSettings();
+            WireDesktop();
             loading = false;
             LoadEditor();
             Header();
@@ -152,6 +159,12 @@ namespace CodexRalphController
             Window.Closing += (s, e) =>
             {
                 if (installing && !installReady) { e.Cancel = true; return; }
+                if (!closing && !installReady && !exitRequested && prefs.trayOnClose && tray != null)
+                {
+                    e.Cancel = true;
+                    Window.Hide();
+                    return;
+                }
                 if (poll && (ExpandedDirty || Modal) && MessageBox.Show(Window, Language.Pick("还有未保存的编辑。关闭会丢弃这些草稿，确定关闭吗？", "Close and discard your unsaved edits?"), Language.Pick("未保存的更改", "Unsaved changes"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
                 {
                     e.Cancel = true;
@@ -168,6 +181,7 @@ namespace CodexRalphController
 
                 timer.Stop();
                 updateTimer.Stop();
+                DisposeDesktop();
             };
             if (poll)
             {
@@ -292,6 +306,7 @@ namespace CodexRalphController
         internal void SetRows(List<ThreadRow> list)
         {
             rows = list.Where(r => r != null && !string.IsNullOrWhiteSpace(r.id)).GroupBy(r => r.id).Select(g => g.First()).ToList();
+            ObserveChanges(rows);
             foreach (var r in rows)
                 r.name = string.IsNullOrWhiteSpace(r.name) ? r.id : r.name.Replace("\n", " ").Replace("\r", " ");
             ready = true;

@@ -61,6 +61,9 @@ namespace CodexRalphController
         public string pauseReason { get; set; }
         public long pauseUntil { get; set; }
         public long pauseAt { get; set; }
+        public long lastActivityAt { get; set; }
+        public long sleepUntil { get; set; }
+        public long lastStopAt { get; set; }
         public int stallCount { get; set; }
         public string resumeKey { get; set; }
         public string id { get; set; }
@@ -89,6 +92,8 @@ namespace CodexRalphController
 
     public class DaemonPidInfo
     {
+        public string runId { get; set; }
+        public int parentPid { get; set; }
         public int pid { get; set; }
         public string startedAt { get; set; }
     }

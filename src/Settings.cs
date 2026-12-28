@@ -113,6 +113,7 @@ namespace CodexRalphController
 
         void RenderSettings()
         {
+            RenderDesktopOptions();
             bool offered = Updates.IsNewer(prefs.offeredTag, Updates.Current);
             bool deferred = prefs.remindAfter > Clock && prefs.remindAfter - Clock <= PilotPreferences.Day;
             var tab = N<RadioButton>("SettingsTab");

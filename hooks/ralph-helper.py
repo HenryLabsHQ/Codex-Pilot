@@ -17,7 +17,7 @@ CONFIG_FILE = CODEX_HOME / "ralph-loop-config.json"
 STATE_FILE = CODEX_HOME / "hooks" / "ralph-state.json"
 CACHE_FILE = CODEX_HOME / "hooks" / ".ralph-tail-cache-v1.json"
 # Old indexes can point at an empty limits record instead of the useful one.
-INDEX_REVISION = 2
+INDEX_REVISION = 3
 MAX_SCAN = 8 * 1024 * 1024
 MAX_LINE = 2 * 1024 * 1024
 TOKEN_FIELDS = {"total_tokens": "totalTokens", "input_tokens": "inputTokens",
@@ -226,6 +226,7 @@ def progress(payload):
 
 def empty_turn():
     return dict(status="unknown", lastTurnId="", lastEventType="", lastEventTime="",
+                lastActivityAt=0, sleepUntil=0,
                 lastAssistantMessage="", stopPhraseHit=False, standby=False, messageDigest="",
                 hasProgress=False, lastProgressAt=0, approvalRequired=False,
                 quotaLimited=False, quotaReason="", quotaResetAt=0)
@@ -236,6 +237,7 @@ def summarize(records, phrase):
     offsets = {}
     window_reset = 0
     current = ""
+    sleeping = None
     for pos, obj in records:
         payload = as_dict(obj.get("payload"))
         kind = payload.get("type")
@@ -243,6 +245,29 @@ def summarize(records, phrase):
             continue
         tid = turn_id(payload)
         stamp = str(obj.get("timestamp") or "")
+        if result["status"] == "running" and (not tid or not current or tid == current):
+            at = epoch_ms(stamp)
+            if at and at >= result["lastActivityAt"] and kind not in ("token_count", "turn_context"):
+                result["lastActivityAt"] = at
+                offsets["activity"] = pos
+            if kind == "function_call" and payload.get("name") in ("sleep", "clock.sleep", "clock__sleep"):
+                args = payload.get("arguments")
+                try:
+                    if isinstance(args, str) and len(args) < 4096:
+                        args = json.loads(args)
+                    ms = count(as_dict(args).get("duration_ms"))
+                    if at and ms and ms <= 43200000:
+                        sleeping = payload.get("call_id") or ""
+                        result["sleepUntil"] = at + ms
+                        offsets["sleep"] = pos
+                except (ValueError, RecursionError):
+                    pass
+            elif sleeping is not None and (
+                    (kind == "function_call_output" and (payload.get("call_id") or "") == sleeping)
+                    or kind in ("user_message", "agent_message")):
+                sleeping = None
+                result["sleepUntil"] = 0
+                offsets.pop("sleep", None)
         if kind == "token_count":
             info = as_dict(payload.get("info"))
             cumulative = tokens(as_dict(info.get("total_token_usage")))
@@ -269,7 +294,9 @@ def summarize(records, phrase):
         if kind == "task_started" or (user and result["status"] != "running"):
             current = tid
             result.update(empty_turn())
-            result.update(status="running", lastTurnId=tid, lastEventTime=stamp, lastEventType=kind)
+            sleeping = None
+            result.update(status="running", lastTurnId=tid, lastEventTime=stamp, lastEventType=kind,
+                          lastActivityAt=epoch_ms(stamp))
             offsets = {k: v for k, v in offsets.items() if k in ("usage", "delta")}
             offsets["start"] = pos
             window_reset = 0
@@ -314,6 +341,9 @@ def summarize(records, phrase):
                 if advanced:
                     result.update(hasProgress=True, lastProgressAt=epoch_ms(payload.get("completed_at_ms") or stamp))
                     offsets["progress"] = pos
+    if result["status"] != "running":
+        result["sleepUntil"] = 0
+        offsets.pop("sleep", None)
     return result, offsets
 
 
@@ -579,6 +609,9 @@ def list_threads(limit=40, only=None, watch=False):
             display = text[:38] + ("..." if len(text) > 38 else "") if text else tid[:12]
         phrase = str(thread.get("stopPhrase") or cfg.get("stopPhrase") or "").strip()
         tail = inspect_rollout_tail(rollout, phrase, cache)
+        if tail["status"] == "running" and not tail["lastActivityAt"] and 0 < tail.get("sizeMB", 0):
+            tail["lastActivityAt"] = epoch_ms(updated)
+        tail["lastStopAt"] = count(state.get("lastStopAt")) or 0
         if (proxy and tid in selected and cfg.get("enabled") is True and tail.get("quotaLimited")
                 and tail.get("quotaReason") == "usage_limit" and not state.get("cliQuota")
                 and not unknown and tid not in queued

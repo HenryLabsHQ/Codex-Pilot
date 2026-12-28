@@ -55,6 +55,17 @@ class Inventory(unittest.TestCase):
     def read(self, phrase=""):
         return self.m.inspect_rollout_tail(self.trace, phrase, self.cache)
 
+    def test_sleep_resume_cache(self):
+        def tool(kind, **args):
+            return dict(type="response_item",timestamp=self.start["timestamp"],payload=dict(type=kind,call_id="s",**args))
+        self.write(self.start, tool("function_call",name="clock__sleep",arguments=json.dumps(dict(duration_ms=60000))))
+        r = self.read()
+        self.assertGreater(r["lastActivityAt"],0)
+        self.assertEqual(r["sleepUntil"],r["lastActivityAt"]+60000)
+        self.assertEqual(self.read(),r)
+        self.write(tool("function_call_output",output="ok"),append=True)
+        self.assertEqual(self.read()["sleepUntil"],0)
+
     def test_cumulative_not_added_and_missing_is_unknown(self):
         self.write(self.start, usage(111), usage(), usage(), event("token_count", info=None), self.done)
         r = self.read()

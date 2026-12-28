@@ -51,6 +51,8 @@ namespace CodexRalphController
         internal void CleanupOnExit()
         {
             closing = true;
+            EndRun();
+            DisposeDesktop();
             try { timer.Stop(); } catch { }
             if (cfg.enabled)
             {
@@ -151,6 +153,7 @@ namespace CodexRalphController
 
         bool StopGuard()
         {
+            EndRun();
             bool saved = !cfg.enabled || Change(c => { c.enabled = false; c.ownerPid = 0; });
             bool stopped = StopProcess();
             stopFailed = !saved || !stopped;
@@ -168,7 +171,7 @@ namespace CodexRalphController
 
         async Task ToggleGuard()
         {
-            if (starting || closing || (sending && !cfg.enabled))
+            if (starting || closing || installing || (sending && !cfg.enabled))
                 return;
             HideGuardNotice();
             if (cfg.enabled || daemon != null || stopFailed)
@@ -216,16 +219,7 @@ namespace CodexRalphController
             Status();
             try
             {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "node",
-                    Arguments = "\"" + path + "\" --parent-pid " + Process.GetCurrentProcess().Id,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    WindowStyle = ProcessWindowStyle.Hidden,
-                    WorkingDirectory = hooks
-                };
-                daemon = Process.Start(psi);
+                daemon = LaunchMonitor();
                 // Stop hooks read the same switch. Stay paused until the child has registered.
                 for (int i = 0; i < 80; i++)
                 {
@@ -248,6 +242,7 @@ namespace CodexRalphController
                         return;
                     }
 
+                    BeginRun();
                     Note(Language.Pick("守护已启动，最小化可继续运行", "Monitoring started. You can minimize the window."));
                     return;
                 }
@@ -275,11 +270,9 @@ namespace CodexRalphController
             refreshing = true;
             try
             {
-                if (cfg.enabled && !starting && !stopFailed && !Alive())
-                {
-                    StopGuard();
-                    GuardNotice(Language.Pick("守护进程已退出，自动续跑已暂停。", "The monitor exited. Automatic follow-ups are paused."));
-                }
+                if (cfg.enabled && !starting && !stopFailed && !Alive()) await RecoverMonitor();
+                if (closing) return;
+                MonitorHealth();
 
                 if (N<RadioButton>("LogsTab").IsChecked == true)
                     RefreshLogs();
@@ -293,6 +286,7 @@ namespace CodexRalphController
                     throw new InvalidDataException();
                 bool previousError = readError;
                 SetRows(snapshot.threads);
+                if (previousError && cfg.enabled) Notify(T("已恢复读取对话", "Thread list is available again"));
                 if (manual || previousError)
                     Note(Language.Pick("已刷新   ·   ", "Updated   ·   ") + rows.Count + Language.Pick(" 个对话", " threads"));
             }
@@ -300,6 +294,7 @@ namespace CodexRalphController
             {
                 if (!closing)
                 {
+                    if (!readError && cfg.enabled) Notify(T("读取对话失败，请检查 Python 与本机记录。", "Cannot read threads. Check Python and local data."));
                     readError = true;
                     ready = false;
                     Header();
@@ -321,6 +316,7 @@ namespace CodexRalphController
             {
                 string path = Path.Combine(hooks, "ralph-loop.log");
                 string text = Language.Pick("还没有运行记录", "No activity yet");
+                string history = "";
                 if (File.Exists(path))
                 {
                     using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
@@ -332,11 +328,22 @@ namespace CodexRalphController
                             sr.ReadLine();
                         }
 
-                        var lines = sr.ReadToEnd().TrimEnd().Split('\n');
-                        text = string.Join("\n", lines.Skip(Math.Max(0, lines.Length - 120)));
+                        history = sr.ReadToEnd();
                     }
                 }
 
+                string previous = path + ".1";
+                if (File.Exists(previous))
+                {
+                    try
+                    {
+                        using (var fs = new FileStream(previous, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        using (var sr = new StreamReader(fs, Encoding.UTF8))
+                            if (fs.Length <= 524288) history = sr.ReadToEnd() + "\n" + history;
+                    }
+                    catch (IOException) { }
+                }
+                text = Dashboard(history, text);
                 var box = E("LogText");
                 if (box.Text != text && box.SelectionLength == 0)
                 {

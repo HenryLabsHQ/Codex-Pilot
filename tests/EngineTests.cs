@@ -198,6 +198,13 @@ queue.close()
             Console.WriteLine("PASS stub exit 37 produces failure feedback with no private output");
             UI<TextBox>(c, "Search").Clear();
             string first = Start(c);
+            var crashed = Field<Process>(c,"daemon");
+            crashed.Kill();
+            crashed.WaitForExit();
+            Click(c,"Refresh");
+            WaitIdle(c);
+            var restored = Field<Process>(c,"daemon");
+            Check(restored != null && restored != crashed && !restored.HasExited && Read().enabled && Read().runId == first, "Monitor recovery failed");
             Click(c,"Guard");
             WaitIdle(c);
             Check(!Read().enabled && !File.Exists(PidPath) && Field<Process>(c,"daemon") == null, "Guard didn't stop.");

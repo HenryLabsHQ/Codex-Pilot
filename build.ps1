@@ -20,7 +20,7 @@ foreach ($path in @($compiler, $icon, $manifest, $xaml) + $wpf) {
 $sources = @(Get-ChildItem -LiteralPath $src -File -Filter '*.cs' | Sort-Object Name |
     ForEach-Object { $_.FullName })
 if (!$sources.Count) { throw 'No C# source files in src.' }
-$refs = @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Xml.dll',
+$refs = @('System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.Xml.dll',
     'System.Xaml.dll', 'System.Web.Extensions.dll') + $wpf
 $options = @('/nologo', '/target:winexe', '/platform:x64', '/langversion:5', '/optimize+',
     '/codepage:65001', '/utf8output', "/out:$exe", "/win32icon:$icon",
