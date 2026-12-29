@@ -11,7 +11,7 @@ $exe = Join-Path $dist 'Codex永动控制台.exe'
 $icon = Join-Path $src 'app.ico'
 $manifest = Join-Path $src 'app.manifest'
 $xaml = Join-Path $src 'Shell.xaml'
-$wpf = @('PresentationCore.dll', 'PresentationFramework.dll', 'WindowsBase.dll') |
+$wpf = @('PresentationCore.dll', 'PresentationFramework.dll', 'WindowsBase.dll', 'UIAutomationClient.dll', 'UIAutomationTypes.dll') |
     ForEach-Object { Join-Path $framework "WPF\$_" }
 
 foreach ($path in @($compiler, $icon, $manifest, $xaml) + $wpf) {

@@ -10,6 +10,7 @@ namespace CodexRalphController
 
     public class ThreadConfig
     {
+        public string resumeErrorTurn { get; set; }
         public string confirmQuotaTurn { get; set; }
         public long confirmQuotaUntil { get; set; }
         public string resumeKey { get; set; }
@@ -47,6 +48,10 @@ namespace CodexRalphController
 
     public class ThreadRow
     {
+        public bool networkError { get; set; }
+        public bool networkRecovery { get; set; }
+        public int errorStatus { get; set; }
+        public int networkAttempts { get; set; }
         public long? totalTokens { get; set; }
         public long? inputTokens { get; set; }
         public long? cachedInputTokens { get; set; }

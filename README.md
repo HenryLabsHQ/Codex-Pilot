@@ -4,7 +4,7 @@
 
 **Keep several Codex threads moving without sending “continue” to each one.**
 
-[![Download for Windows x64](https://img.shields.io/badge/Windows_x64-Download_beta-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.4/CodexPilot-Setup.exe)
+[![Download for Windows x64](https://img.shields.io/badge/Windows_x64-Download_beta-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.5/CodexPilot-Setup.exe)
 [![MIT license](https://img.shields.io/badge/License-MIT-606068?style=for-the-badge)](LICENSE)
 
 [简体中文](README.zh-CN.md) · [Release notes](https://github.com/HenryLabsHQ/Codex-Pilot/releases) · [Report a bug](https://github.com/HenryLabsHQ/Codex-Pilot/issues)
@@ -18,22 +18,24 @@ One thread is fixing a layout. Another is running tests. A third needs your appr
 ## Get started in three steps
 
 1. Install and sign in to Codex on 64-bit Windows 10 or 11. Pilot uses the default `%USERPROFILE%\.codex` profile. It needs a local `codex.exe` supporting `queue --thread --message --resume`. Check with `codex queue --help` if needed.
-2. [Download **CodexPilot-Setup.exe**](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.4/CodexPilot-Setup.exe) and double-click it. Setup checks Python 3.9+ with SQLite and Node.js 18+. It asks before using WinGet to install missing tools. This beta is unsigned. A SHA-256 checksum is attached to the release. Restart Codex and review the Stop hook in its Hooks settings. Setup leaves hook trust decisions to you. The desktop monitor can also detect idle threads through local records.
-3. Open **Codex Pilot** from the desktop. It starts paused. Select a low-risk test thread, save its prompt, set **Max turns** to 2 for a first run, then choose **Start**. Minimize to keep monitoring. **Stop** or close the window to end monitoring. Already submitted work remains in Codex.
+2. [Download **CodexPilot-Setup.exe**](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.5/CodexPilot-Setup.exe) and double-click it. Setup checks Python 3.9+ with SQLite and Node.js 18+. It asks before using WinGet to install missing tools. This beta is unsigned. A SHA-256 checksum is attached to the release. Restart Codex and review the Stop hook in its Hooks settings. Setup leaves hook trust decisions to you. The desktop monitor can also detect idle threads through local records.
+3. Open **Codex Pilot** from the desktop. It starts paused. Select a low-risk test thread, save its prompt, set **Max turns** to 2 for a first run, then choose **Start**. You can minimize Pilot or keep it in the tray. Choose **Stop** to end monitoring. Already submitted work remains in Codex.
 
-## What changed in Beta 4
+## Beta 5 · Resume a disconnected chat
 
-**Already on Beta 3?** Open Settings → Check for updates. Stop monitoring before you install.
+A proxy outage can leave a chat on **Continue** with no message in its queue. Select the affected chats and click **Start**. Pilot checks the failed turn and clicks the desktop app's **Continue** button. It never sends a saved prompt to recover a connection failure. Once work resumes, normal monitoring rules apply.
 
-- Open **Activity** for session time, follow-ups, quota retries and completions. Counts use the last 24 hours of available local logs. Check the status line for pending approvals, pauses and quota reset times.
-- Explicit sleep calls show a wake time. After 15 minutes without visible activity, Pilot flags a possible stall for review. This warning never sends a prompt.
-- If the monitor exits unexpectedly while Pilot is open, Pilot can restart it up to three times in ten minutes. Manual stops stay stopped.
-- **Settings** lets you close to the tray or launch Pilot at sign-in. Both are off by default. Monitoring always requires a click. Windows notification settings may silence alerts.
-- **Report an issue** opens a GitHub draft with software versions, status and counts. Review it before posting. No prompts, thread names or raw logs are included.
+- **Watch the status.** The sidebar shows the HTTP status, retry countdown or a reason for waiting. Activity confirms a new turn before reporting a recovery.
+- **Keep Codex visible.** Leave one desktop window open, with the selected chats visible in its sidebar and their titles unique. Pilot may briefly switch chats. It checks for an empty composer and tries to return to the previous chat. New input takes priority.
+- **Avoid duplicate work.** Pilot waits at least 5, 30 and 120 seconds between consecutive attempts without progress. After three failures it pauses for review. An unconfirmed click is never automatically repeated on the same failed turn.
+- **Control recovery.** Disable **Resume after connection failures** in Settings if you prefer to retry yourself. This feature is enabled by default and works only after you start monitoring. The native button must be visible in English or Chinese. A changed interface can prevent detection.
+- **Manual stops stay stopped.** Sign-in errors, approvals, generic 429 responses and usage limits do not enter the network retry path.
+
+Already on Beta 3 or 4? Open **Settings → Check for updates**. Stop monitoring before you install.
 
 ## Updating Pilot
 
-**Coming from Beta 1 or Beta 2?** Stop monitoring, close Pilot and run the [Windows installer](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.4/CodexPilot-Setup.exe) once. Your prompts, presets, selected threads and pause history stay in place. Earlier builds have no built-in update checker.
+**Coming from Beta 1 or Beta 2?** Stop monitoring, close Pilot and run the [Windows installer](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.5/CodexPilot-Setup.exe) once. Your prompts, presets, selected threads and pause history stay in place. Earlier builds have no built-in update checker.
 
 Open **Settings** using the gear at the bottom of the sidebar. While Pilot is open, it checks the public GitHub releases once every 24 hours, including beta versions. You can check manually, switch off automatic checks, or snooze a release for a day. The sidebar shows a short preview without interrupting a running thread.
 

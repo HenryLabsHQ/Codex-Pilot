@@ -66,6 +66,36 @@ class Inventory(unittest.TestCase):
         self.write(tool("function_call_output",output="ok"),append=True)
         self.assertEqual(self.read()["sleepUntil"],0)
 
+    def test_native_connection_errors_are_terminal_and_separate_from_quota(self):
+        for status in (408, 500, 502, 503, 504, 524, 400, 401, 403, 409, 429):
+            with self.subTest(status=status):
+                err = dict(message="unexpected status %d Service Unavailable" % status,
+                           codex_error_info={"http_connection_failed": {"http_status_code": status}})
+                self.write(self.start, event("task_complete", turn_id="synthetic-turn", error=err))
+                r = self.read()
+                self.assertEqual(r["errorStatus"], status)
+                self.assertEqual(r["networkError"], status in (408, 500, 502, 503, 504, 524))
+                self.assertFalse(r["quotaLimited"])
+                self.assertEqual(r, self.read())
+        self.write(self.start, event("task_complete", turn_id="synthetic-turn", error={
+            "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}}))
+        self.assertTrue(self.read()["networkError"])
+        self.write(event("turn_aborted", turn_id="synthetic-turn"), append=True)
+        self.assertFalse(self.read()["networkError"])
+        self.assertEqual(self.read()["status"], "aborted")
+        self.write(self.start, event("error", message="connection refused"))
+        self.assertFalse(self.read()["networkError"])
+        self.write(self.start, event("task_complete", turn_id="synthetic-turn",
+                                    last_agent_message="unexpected status 503"))
+        self.assertFalse(self.read()["networkError"])
+        self.write(self.start, event("task_complete", turn_id="synthetic-turn",
+                                    error={"message":"HTTP 503", "codex_error_info":"usage_limit_exceeded"}))
+        self.assertTrue(self.read()["quotaLimited"])
+        self.assertFalse(self.read()["networkError"])
+        self.write(self.start, event("request_user_input"), event("task_complete", turn_id="synthetic-turn",
+                                     error={"message":"HTTP 503 service unavailable"}))
+        self.assertTrue(self.read()["approvalRequired"])
+
     def test_cumulative_not_added_and_missing_is_unknown(self):
         self.write(self.start, usage(111), usage(), usage(), event("token_count", info=None), self.done)
         r = self.read()

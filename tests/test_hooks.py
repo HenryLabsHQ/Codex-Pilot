@@ -342,6 +342,149 @@ class Hooks(unittest.TestCase):
         self.assertEqual(self.state().get("count"), 0)
         self.assertEqual(self.calls(), [])
 
+    def native_step(self, result=0, change="", expected=0):
+        # Exercise the production decision and re-read. Never open a real desktop.
+        source = """
+            import {pathToFileURL} from 'node:url';
+            import fs from 'node:fs';
+            const m = await import(pathToFileURL(process.argv[1]).href);
+            const row=m.tail("A"), cfg=m.readConfig();
+            if (process.argv[3]==="abort")
+              fs.appendFileSync(".codex/A.jsonl",JSON.stringify({payload:{type:"turn_aborted",turn_id:row.lastTurnId}})+"\\n");
+            if (process.argv[3]==="stop") m.atomicJSON(".codex/ralph-loop-config.json",{...cfg,enabled:false});
+            if (process.argv[3]==="unknown") row.queueUnknown=true;
+            m.observeNetworkResult("A",row,cfg.runId);
+            let calls=0;
+            m.recoverNetwork("A",row,cfg.runId, token=>{
+              const pending=m.readState().sessions.A.nativePending;
+              if (pending.token!==token || pending.turn!==row.lastTurnId) throw new Error("permit");
+              calls++;
+              return Number(process.argv[2]);
+            });
+            console.log(calls);
+        """
+        r = subprocess.run([NODE, "--input-type=module", "--eval", source, self.hooks/"ralph-queue-relay.mjs",
+                           str(result), change], capture_output=True, check=True, timeout=7, **self.opts)
+        self.assertEqual(int(r.stdout), expected)
+        self.assertEqual(self.calls(), [])
+
+    def make_failure(self, turn="n1"):
+        self.trace([dict(type="task_started",turn_id=turn),
+                    dict(type="task_complete",turn_id=turn,error={"message":"unexpected status 503 Service Unavailable",
+                    "codex_error_info":{"http_connection_failed":{"http_status_code":503}}})])
+
+    def due_now(self):
+        path = self.hooks/"ralph-state.json"
+        s = json.loads(path.read_text(encoding="utf8"))
+        s["sessions"]["A"]["pauseUntil"] = 1
+        path.write_text(json.dumps(s), encoding="utf8")
+
+    def test_native_only_click_once_then_wait_for_a_new_turn(self):
+        self.make_failure()
+        self.native_step()
+        self.assertEqual(self.state()["pauseReason"],"network_wait")
+        self.assertEqual(self.hook(turn="n1", sync=False), {})
+        self.dispatch_now()
+        self.assertFalse(self.calls())
+        self.due_now()
+        self.native_step(expected=1)
+        self.assertEqual(self.state()["pauseReason"], "network_starting")
+        self.native_step()
+        self.due_now()
+        self.native_step()
+        self.assertEqual(self.state()["pauseReason"], "network_unconfirmed")
+        self.native_step()
+        self.trace([dict(type="task_started",turn_id="new")])
+        self.native_step()
+        self.assertFalse(self.state().get("pauseReason"))
+        self.assertIn("NETWORK_RESUMED", (self.hooks/"ralph-loop.log").read_text())
+        self.assertEqual(self.state()["count"],0)
+
+    def test_native_ambiguous_delivery_across_restart(self):
+        self.make_failure()
+        self.native_step()
+        self.due_now()
+        self.native_step(result=-1,expected=1)
+        self.assertEqual(self.state()["pauseReason"], "network_unconfirmed")
+        self.cfg["runId"]="second"
+        self.save()
+        self.native_step()
+        self.cfg["threads"]["A"].update(resumeKey="explicit",resumeErrorTurn="n1")
+        self.save()
+        self.native_step(expected=1)
+        self.native_step()
+        self.assertEqual(self.state()["pauseReason"], "network_starting")
+
+    def test_native_permit_rechecks_owner_title_turn_and_queue(self):
+        import uuid
+        token = str(uuid.uuid4())
+        self.make_failure()
+        self.cfg["ownerPid"]=1234
+        self.save()
+        (self.hooks/"ralph-daemon.pid").write_text(json.dumps(dict(parentPid=1234,pid=5678,runId="first")))
+        ticket=dict(token=token,turn="n1",stamp="",key="",pid=5678,run="first",expires=int(time.time()*1000)+30000)
+        (self.hooks/"ralph-state.json").write_text(json.dumps(dict(sessions=dict(A=dict(nativePending=ticket)))))
+        self.assertEqual(self.helper("native-target",token),{})  # ambiguous title
+        with contextlib.closing(sqlite3.connect(self.home/"state_5.sqlite")) as db:
+            db.execute("UPDATE threads SET title='Unique' WHERE id='A'")
+            db.commit()
+        self.assertEqual(self.helper("native-target",token)["name"],"Unique")
+        self.assertEqual(self.helper("native-target",str(uuid.uuid4())),{})
+        with contextlib.closing(sqlite3.connect(self.home/"queue_1.sqlite")) as db:
+            db.execute("CREATE TABLE queued_items(thread_id TEXT)")
+            db.execute("INSERT INTO queued_items VALUES('A')")
+            db.commit()
+            self.assertEqual(self.helper("native-target",token),{})
+            db.execute("DELETE FROM queued_items")
+            db.commit()
+        self.make_failure("n2")
+        self.assertEqual(self.helper("native-target",token),{})
+        self.make_failure()
+        self.cfg["enabled"]=False
+        self.save()
+        self.assertEqual(self.helper("native-target",token),{})
+
+    def test_native_preflight_and_cancel(self):
+        self.make_failure()
+        self.native_step()
+        self.due_now()
+        self.native_step(change="unknown")
+        self.native_step(result=13,expected=1)
+        self.assertEqual(self.state()["pauseReason"],"network_button")
+        self.assertFalse(self.state().get("networkAttempts"))
+        self.due_now()
+        self.native_step(change="abort")
+        self.assertFalse(self.state().get("nativePending"))
+        self.make_failure("n2")
+        self.native_step()
+        self.due_now()
+        self.native_step(change="stop")
+
+    def test_native_backoff_manual_restart_and_disabled_preference(self):
+        self.make_failure()
+        prefs = self.home/"pilot-settings.json"
+        prefs.write_text('{"networkRecovery":false}')
+        self.native_step()
+        self.assertEqual(self.state(),{})
+        prefs.write_text('{"networkRecovery":true}')
+        for i,seconds in enumerate((5,30,120)):
+            self.make_failure("n"+str(i))
+            self.native_step()
+            self.assertEqual(self.state()["pauseReason"],"network_wait")
+            self.assertGreaterEqual(self.state()["pauseUntil"] - int(1000*time.time()),seconds*1000-1500)
+            self.due_now()
+            self.native_step(expected=1)
+        self.make_failure("n3")
+        self.native_step()
+        self.assertEqual(self.state()["pauseReason"], "network_limit")
+        self.cfg["threads"]["A"].update(resumeKey="new-key",resumeErrorTurn="other-turn")
+        self.save()
+        self.native_step()
+        self.cfg["threads"]["A"]["resumeErrorTurn"]="n3"
+        self.save()
+        self.native_step(expected=1)
+        self.assertEqual(self.state()["networkAttempts"],1)
+
     def dispatch_now(self):
         # Skip polling delays in this focused test. Production decision, state,
         # helper and transport code are used unchanged, against the fixture.

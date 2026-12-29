@@ -13,15 +13,20 @@ using System.Windows.Threading;
 [assembly: System.Reflection.AssemblyCompany("HenryLabsHQ")]
 [assembly: System.Reflection.AssemblyProduct("Codex Pilot")]
 [assembly: System.Reflection.AssemblyDescription("Unofficial Windows companion for local Codex threads")]
-[assembly: System.Reflection.AssemblyVersion("2.1.0.4")]
-[assembly: System.Reflection.AssemblyInformationalVersion("2.1.0-beta.4")]
+[assembly: System.Reflection.AssemblyVersion("2.1.0.5")]
+[assembly: System.Reflection.AssemblyInformationalVersion("2.1.0-beta.5")]
 namespace CodexRalphController
 {
     internal static class Program
     {
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--native-continue")
+            {
+                Environment.ExitCode = args.Length == 2 ? NativeContinue.Run(args[1]) : 14;
+                return;
+            }
             bool first;
             using (var mutex = new System.Threading.Mutex(true, @"Local\CodexRalphController_ManualGuard", out first))
             {

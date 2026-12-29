@@ -17,7 +17,7 @@ CONFIG_FILE = CODEX_HOME / "ralph-loop-config.json"
 STATE_FILE = CODEX_HOME / "hooks" / "ralph-state.json"
 CACHE_FILE = CODEX_HOME / "hooks" / ".ralph-tail-cache-v1.json"
 # Old indexes can point at an empty limits record instead of the useful one.
-INDEX_REVISION = 3
+INDEX_REVISION = 4
 MAX_SCAN = 8 * 1024 * 1024
 MAX_LINE = 2 * 1024 * 1024
 TOKEN_FIELDS = {"total_tokens": "totalTokens", "input_tokens": "inputTokens",
@@ -203,6 +203,44 @@ def quota_error(payload, stamp, window_reset=0):
     return "", 0
 
 
+def transient_error(payload):
+    """Classify only terminal provider errors. A chat mentioning 503 is never evidence."""
+    err = payload.get("error")
+    body = as_dict(err) or payload
+    info = body.get("codex_error_info") or body.get("codexErrorInfo") or body.get("code")
+    details = next(iter(info.values()), None) if isinstance(info, dict) else None
+    tag = next(iter(info), "") if isinstance(info, dict) else info
+    kind = re.sub(r"[_-]", "", str(tag or "").lower())
+    message = str(body.get("message") or (err if isinstance(err, str) else ""))[:4096]
+    status = 0
+    for obj in (as_dict(details), body, payload):
+        raw = obj.get("http_status_code") or obj.get("httpStatusCode") or obj.get("status_code")
+        if re.fullmatch("[1-5][0-9]{2}", str(raw)):
+            status = int(raw)
+            break
+    if not status:
+        match = re.search(r"\b(?:unexpected status|http(?: status)?|status code)[: ]+([1-5]\d\d)\b", message, re.I)
+        if match:
+            status = int(match.group(1))
+    network = {"httpconnectionfailed", "responsestreamconnectionfailed", "responsestreamdisconnected",
+               "responsetoomanyfailedattempts", "serveroverloaded", "internalservererror",
+               "econnreset", "etimedout", "econnrefused", "epipe", "enetunreach", "eaiagain"}
+    allowed = not kind or kind in network or kind in ("other", "servererror", "serviceunavailable")
+    # Never retry auth, quota, policy, cancellation or malformed requests as network failures.
+    denied = re.search(r"\b(?:unauthorized|forbidden|quota|rate limit|usage limit|billing|invalid api key|"
+                       r"cancelled|canceled|aborted|permission denied|context window|approval required)\b"
+                       r"|额度|使用上限|权限不足|已取消|手动停止|需要审批", message, re.I)
+    if not allowed or denied or body.get("retryable") is False:
+        return False, status
+    if status:
+        return status in (408, 500, 502, 503, 504, 520, 521, 522, 523, 524), status
+    return (kind in network or bool(re.search(
+        r"\b(?:stream disconnected before completion|error sending request for url|connection (?:was )?"
+        r"(?:reset|closed|refused|timed out)|request timed out|network is unreachable|dns error|"
+        r"econnreset|etimedout|broken pipe|service unavailable|gateway timeout|server overloaded)\b"
+        r"|网络(?:连接)?(?:中断|超时|异常)|连接(?:超时|已重置)|代理或网络有关", message, re.I))), 0
+
+
 def progress(payload):
     kind = payload.get("type")
     item = as_dict(payload.get("item")) if kind == "item_completed" else payload
@@ -226,7 +264,7 @@ def progress(payload):
 
 def empty_turn():
     return dict(status="unknown", lastTurnId="", lastEventType="", lastEventTime="",
-                lastActivityAt=0, sleepUntil=0,
+                lastActivityAt=0, sleepUntil=0, networkError=False, errorStatus=0,
                 lastAssistantMessage="", stopPhraseHit=False, standby=False, messageDigest="",
                 hasProgress=False, lastProgressAt=0, approvalRequired=False,
                 quotaLimited=False, quotaReason="", quotaResetAt=0)
@@ -310,15 +348,21 @@ def summarize(records, phrase):
         if kind == "turn_aborted":
             result.update(status="aborted", lastTurnId=current, lastEventTime=stamp, lastEventType=kind,
                           quotaLimited=False, quotaReason="", quotaResetAt=0, approvalRequired=False,
-                          lastAssistantMessage="", messageDigest="", stopPhraseHit=False, standby=False)
+                          lastAssistantMessage="", messageDigest="", stopPhraseHit=False, standby=False,
+                          networkError=False, errorStatus=0)
             offsets["terminal"] = pos
         elif kind in ("error", "turn_failed", "task_failed", "usage_limit_reached", "usage_limit_exceeded") or (
                 kind == "task_complete" and (payload.get("error") or payload.get("status") == "failed")):
             reason, reset = quota_error(payload, stamp, window_reset)
+            transient, status = transient_error(payload) if not reason else (False, 0)
+            # An intermediate stream error may still be retried by Codex itself.
+            terminal = kind in ("task_complete", "turn_failed", "task_failed")
+            final = str(payload.get("last_agent_message") or payload.get("last_assistant_message") or "")
             result.update(status="limited" if reason else "error", lastTurnId=current, lastEventTime=stamp,
                           lastEventType=kind, quotaLimited=bool(reason), quotaReason=reason,
-                          quotaResetAt=(reset or window_reset) if reason else 0, approvalRequired=False,
-                          lastAssistantMessage="", messageDigest="", stopPhraseHit=False, standby=False)
+                          quotaResetAt=(reset or window_reset) if reason else 0,
+                          networkError=terminal and transient and not payload.get("will_retry"), errorStatus=status,
+                          lastAssistantMessage="", messageDigest="", stopPhraseHit=bool(phrase and phrase in final), standby=False)
             offsets["terminal"] = pos
         elif kind == "task_complete" and tid and result["status"] not in ("limited", "error"):
             message = str(payload.get("last_agent_message") or payload.get("last_assistant_message") or "")
@@ -609,6 +653,11 @@ def list_threads(limit=40, only=None, watch=False):
             display = text[:38] + ("..." if len(text) > 38 else "") if text else tid[:12]
         phrase = str(thread.get("stopPhrase") or cfg.get("stopPhrase") or "").strip()
         tail = inspect_rollout_tail(rollout, phrase, cache)
+        tail["networkRecovery"] = (not prefs_path.exists() or bool(prefs)) and prefs.get("networkRecovery", True) is True
+        tail["networkAttempts"] = count(state.get("networkAttempts")) or 0
+        if str(state.get("pauseReason", "")).startswith("network_") and (
+                state.get("pauseTurn") != tail["lastTurnId"] or not cfg.get("enabled") or tid not in selected):
+            state = dict(state, pauseReason="", pauseUntil=0, pauseAt=0)
         if tail["status"] == "running" and not tail["lastActivityAt"] and 0 < tail.get("sizeMB", 0):
             tail["lastActivityAt"] = epoch_ms(updated)
         tail["lastStopAt"] = count(state.get("lastStopAt")) or 0
@@ -645,6 +694,53 @@ def list_threads(limit=40, only=None, watch=False):
     return rows
 
 
+def native_target(token):
+    """Issue a short-lived UI permit only for the exact failed turn reserved by this guard."""
+    if not re.fullmatch(r"[a-f0-9-]{36}", token):
+        return {}
+    cfg = read_json(CONFIG_FILE)
+    daemon = read_json(STATE_FILE.parent / "ralph-daemon.pid")
+    if (cfg.get("enabled") is not True or not cfg.get("runId") or not cfg.get("ownerPid")
+            or cfg["runId"] != daemon.get("runId") or cfg["ownerPid"] != daemon.get("parentPid")):
+        return {}
+    for tid, state in as_dict(read_json(STATE_FILE).get("sessions")).items():
+        pending = as_dict(as_dict(state).get("nativePending"))
+        if pending.get("token") != token:
+            continue
+        thread = as_dict(as_dict(cfg.get("threads")).get(tid))
+        if (pending.get("run") != cfg["runId"] or pending.get("pid") != daemon.get("pid")
+                or (count(pending.get("expires")) or 0) <= time.time() * 1000
+                or thread.get("enabled") is not True or (thread.get("resumeKey") or "") != pending.get("key")):
+            return {}
+        rows = list_threads(only=tid)
+        if len(rows) != 1:
+            return {}
+        row = rows[0]
+        limit = thread.get("maxLoops") or 0
+        if (row.get("status") != "error" or not row["networkError"] or not row["networkRecovery"]
+                or row["lastTurnId"] != pending.get("turn") or row["lastEventTime"] != pending.get("stamp")
+                or row["queued"] or row["queueUnknown"] or row["approvalRequired"] or row["stopPhraseHit"]
+                or row["quotaLimited"] or (limit and row["loopCount"] >= limit)):
+            return {}
+        names = load_index_names()
+        title = str(names.get(tid) or row["name"]).strip()
+        if not title or title == tid[:12] or len(title) > 240:
+            return {}
+        # The accessibility tree identifies a conversation by its title. Never guess on duplicates.
+        with closing(connect_readonly(database("state"))) as conn:
+            cols = {c[1] for c in conn.execute("PRAGMA table_info(threads)")}
+            query = "SELECT id, " + ("name" if "name" in cols else "NULL") + ", title FROM threads"
+            if "archived" in cols:
+                query += " WHERE archived=0"
+            for other, name, fallback in conn.execute(query):
+                if other != tid and any(str(v or "").strip().casefold() == title.casefold()
+                                        for v in (name, names.get(other), fallback)):
+                    return {}
+        return dict(name=title, id=tid, turn=pending["turn"], code=row["errorStatus"],
+                    owner=cfg["ownerPid"], daemon=daemon["pid"])
+    return {}
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     cmd = sys.argv[1] if len(sys.argv) > 1 else "list"
@@ -653,6 +749,8 @@ if __name__ == "__main__":
         print(json.dumps({"threads": list_threads(limit)}, ensure_ascii=False))
     elif cmd == "watch":
         print(json.dumps({"threads": list_threads(watch=True)}, ensure_ascii=False))
+    elif cmd == "native-target" and len(sys.argv) == 3:
+        print(json.dumps(native_target(sys.argv[2]), ensure_ascii=False))
     elif cmd == "tail" and len(sys.argv) > 2:
         rows = list_threads(only=sys.argv[2])
         print(json.dumps(rows[0] if rows else {}, ensure_ascii=False))

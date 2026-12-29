@@ -25,6 +25,19 @@ namespace CodexRalphController
         {
             switch (action)
             {
+                case "PAUSE_NETWORK_WAIT": return T("连接中断，等待原地继续", "Disconnected · waiting to resume");
+                case "PAUSE_NETWORK_OFFLINE": return T("网络离线，稍后再检查", "Offline · checking later");
+                case "PAUSE_NETWORK_WINDOW": return T("请保持 Codex 窗口打开", "Keep Codex open and visible");
+                case "PAUSE_NETWORK_BUSY": return T("正在输入或有草稿，暂不切换", "Waiting for an idle, empty composer");
+                case "PAUSE_NETWORK_TITLE": return T("请展开侧栏，确认对话名称唯一", "Show the sidebar and use unique chat names");
+                case "PAUSE_NETWORK_BUTTON": return T("未找到对应的「继续」按钮，将复查", "Continue unavailable · checking again");
+                case "PAUSE_NETWORK_CHANGED": return T("对话状态变化，稍后复查", "Thread changed · checking again");
+                case "PAUSE_NETWORK_STARTING": return T("已点击原生「继续」，等待运行确认", "Clicked Continue · awaiting activity");
+                case "PAUSE_NETWORK_UNCONFIRMED": return T("恢复未确认，已暂停以免重复", "Resume unconfirmed · no repeat click");
+                case "PAUSE_NETWORK_LIMIT": return T("网络连续失败 3 次，等待你恢复", "Three retries failed · manual review");
+                case "NETWORK_RESUMED": return T("网络暂停后已恢复运行", "Resumed after a connection failure");
+                case "NETWORK_FAILED_AGAIN": return T("恢复后再次中断", "Connection failed again");
+                case "NETWORK_CHANGED": return T("对话状态已变化", "Conversation changed");
                 case "QUEUE_CONTINUE":
                     if (detail.Contains("recovery=proxy")) return T("代理恢复，已提交一次续跑", "Proxy available · retry queued");
                     if (detail.Contains("recovery=confirmed")) return T("手动确认额度，已重试", "User confirmed availability · retry queued");

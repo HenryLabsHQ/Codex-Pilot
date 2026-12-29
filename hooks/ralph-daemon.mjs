@@ -3,7 +3,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
   atomicJSON, delay, dispatch, hooks, locked, log, pidFile, readConfig,
-  readPid, readState, reserve, observe, processAlive,
+  readPid, readState, reserve, observe, processAlive, recoverNetwork, observeNetworkResult,
 } from "./ralph-queue-relay.mjs";
 
 const helper = path.join(hooks, "ralph-helper.py");
@@ -30,6 +30,13 @@ function health(code) {
 
 const parentArg = process.argv.indexOf("--parent-pid", 2);
 const parentPid = parentArg < 0 ? 0 : Number(process.argv[parentArg + 1]);
+const desktop = process.env.CODEX_PILOT_DESKTOP;
+function nativeContinue(token) {
+  if (!parentPid || !desktop || !path.isAbsolute(desktop)) return 10;
+  const result = spawnSync(desktop, ["--native-continue", token],
+    { windowsHide:true, stdio:"ignore", timeout:18000 });
+  return result.error || result.status == null ? -1 : result.status;
+}
 if (parentArg >= 0 && (parentPid !== process.ppid || !processAlive(parentPid))) process.exit(1);
 
 function claim() {
@@ -100,6 +107,12 @@ function tick() {
     const row = byId.get(id);
     const turn = row?.lastTurnId;
     const s = state.sessions[id] || {};
+    if (s.networkClicked && s.networkClicked !== turn) observeNetworkResult(id, row, run);
+    if (row?.networkError && row.status === "error") {
+      idle.delete(id);
+      if (recoverNetwork(id, row, run, nativeContinue)) break;
+      continue;
+    }
     // The same decision rules govern the native hook and the fallback daemon.
     if (!row || !observe(id, row, run)
         || (s.pending?.runId === run && s.pending.expires > Date.now())) {

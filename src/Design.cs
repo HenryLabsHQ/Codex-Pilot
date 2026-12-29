@@ -263,7 +263,9 @@ namespace CodexRalphController
                 case "idle":
                     return Language.Pick("空闲", "Idle");
                 case "error":
-                    return Language.Pick("运行异常", "Error");
+                    if (row.errorStatus == 401 || row.errorStatus == 403) return T("请检查登录或权限", "Check sign-in or permissions");
+                    if (row.errorStatus == 429) return T("请求受限，请查看 Codex", "Rate limited · check Codex");
+                    return T("运行异常，请查看 Codex", "Error · check Codex") + (row.errorStatus > 0 ? " " + row.errorStatus : "");
                 case "aborted":
                     return Language.Pick("已中断", "Interrupted");
                 default:
@@ -300,6 +302,21 @@ namespace CodexRalphController
             return rows.Where(r => (!checkedOnly || Picked(r.id)) && (q.Length == 0 || r.name.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 || r.id.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
         }
 
+        void UpdateBatchWake()
+        {
+            var selected = Filtered(true);
+            int idle = selected.Count(r => r.status == "idle" && !r.queued && !r.queueUnknown &&
+                !r.approvalRequired && !WaitingForQuota(r) && string.IsNullOrEmpty(r.pauseReason));
+            var wake = B("WakeChecked");
+            wake.IsEnabled = ready && !sending && !starting && !cfg.enabled && idle > 0;
+            ToolTipService.SetShowOnDisabled(wake, true);
+            wake.ToolTip = cfg.enabled ? T("守护中，先停止守护再批量唤醒", "Stop monitoring before a batch wake.") :
+                idle > 0 ? T("仅向列表内已勾选的空闲对话发送一次指令。", "Send one prompt to each selected idle chat in this list.") :
+                selected.Any(r => r.networkError && r.networkRecovery) ?
+                    T("网络暂停请点「启动守护」。Pilot 会使用原生「继续」，不发送模板。", "Start monitoring to use Continue without sending a prompt.") :
+                    T("当前没有可唤醒的已勾选空闲对话。", "No selected idle chats to wake.");
+        }
+
         void RenderRows(bool scroll = false)
         {
             UpdateUsage();
@@ -307,10 +324,8 @@ namespace CodexRalphController
             var items = Filtered(false);
             Show("LoadOlder", ready && rows.Count >= listLimit && N<RadioButton>("All").IsChecked == true);
             var selected = rows.Count(r => Picked(r.id));
-            var inView = items.Count(r => Picked(r.id));
             N<RadioButton>("Checked").Content = Language.Pick("已勾选  ", "Selected  ") + selected;
-            B("WakeChecked").ToolTip = cfg.enabled ? T("守护中，先停止守护再批量唤醒", "Stop monitoring before a batch wake.") : Language.Pick("唤醒当前列表内勾选的 ", "Wake ") + inView + Language.Pick(" 个对话，跳过运行中和排队中的对话", " selected threads in this list. Busy and queued threads will be skipped.");
-            B("WakeChecked").IsEnabled = ready && !sending && !starting && !cfg.enabled && inView > 0;
+            UpdateBatchWake();
             Show("Empty", items.Count == 0 && B("LoadOlder").Visibility != Visibility.Visible);
             L("Empty").Text = readError ? Language.Pick("读取失败，请点刷新", "Read failed. Refresh to retry.") : rows.Count == 0 ? Language.Pick("暂无可用对话", "No threads yet") : E("Search").Text.Length > 0 ? Language.Pick("没有匹配的对话", "No matching threads") : Language.Pick("还没有勾选对话", "No threads selected");
             if (scroll)
@@ -372,7 +387,9 @@ namespace CodexRalphController
                 };
                 var info = new TextBlock
                 {
-                    Text = (drafts.ContainsKey(id) ? Language.Pick("草稿", "Draft") : StateText(row)) + "   ·   " + When(row),
+                    Text = (drafts.ContainsKey(id) ? Language.Pick("草稿", "Draft") : StateText(row)) +
+                        (row.networkError ? "" : "   ·   " + When(row)),
+                    ToolTip = StateText(row) + "   ·   " + When(row),
                     FontSize = 12,
                     TextTrimming = TextTrimming.CharacterEllipsis,
                     Margin = new Thickness(0, 1, 0, 0)
@@ -428,9 +445,7 @@ namespace CodexRalphController
             N<System.Windows.Shapes.Path>("GuardShape").Data = Geometry.Parse(on || retry ? "M5 5 H19 V19 H5 Z" : "M6 4 L19 12 L6 20 Z");
             N<System.Windows.Shapes.Ellipse>("StatusDot").SetResourceReference(System.Windows.Shapes.Shape.FillProperty, on ? "Ink" : "Off");
             B("Guard").IsEnabled = !starting && (!sending || on);
-            B("WakeChecked").IsEnabled = ready && !sending && !starting && !on && Filtered(true).Count > 0;
-            if (on) B("WakeChecked").ToolTip = T("守护中，先停止守护再批量唤醒", "Stop monitoring before a batch wake.");
-            else B("WakeChecked").ToolTip = T("向已勾选的空闲对话各发送一次指令", "Send one prompt to each selected idle thread.");
+            UpdateBatchWake();
             var ids = rows.Where(r => Picked(r.id)).Select(r => r.name).ToArray();
             B("Guard").ToolTip = on ? Language.Pick("停止后不会撤回已发送的任务", "Stopping leaves submitted tasks in place") : ids.Length == 0 ? Language.Pick("请先勾选对话", "Select a thread first") : Language.Pick("对全部 ", "Monitor all ") + ids.Length + Language.Pick(" 个已勾选对话开启守护\n", " selected threads\n") + string.Join("\n", ids.Take(8));
             L("EngineInfo").Text = (HookInstalled() ? Language.Pick("Stop Hook 已配置", "Stop hook configured") : Language.Pick("未检测到 Stop Hook 配置", "No stop hook configured")) + "    ·    " + (Alive() ? Language.Pick("守护进程运行中", "Monitor running") : Language.Pick("守护进程未启动", "Monitor stopped"));

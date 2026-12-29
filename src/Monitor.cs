@@ -74,11 +74,14 @@ namespace CodexRalphController
         }
         Process LaunchMonitor()
         {
-            return Process.Start(new ProcessStartInfo {
+            var info = new ProcessStartInfo {
                 FileName = "node",
                 Arguments = "\"" + Path.Combine(hooks, "ralph-daemon.mjs") + "\" --parent-pid " + Process.GetCurrentProcess().Id,
                 UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = hooks
-            });
+            };
+            if (LocalDesktop) info.EnvironmentVariables["CODEX_PILOT_DESKTOP"] =
+                System.Reflection.Assembly.GetExecutingAssembly().Location;
+            return Process.Start(info);
         }
         bool SameRunOnDisk(string expected)
         {

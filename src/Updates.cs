@@ -15,7 +15,8 @@ namespace CodexRalphController
 {
     internal sealed class PilotPreferences
     {
-        public PilotPreferences() { autoCheck = proxyRecovery = recoverMonitor = notifications = true; }
+        public PilotPreferences() { autoCheck = proxyRecovery = recoverMonitor = notifications = networkRecovery = true; }
+        public bool networkRecovery { get; set; }
         public bool trayOnClose { get; set; }
         public bool recoverMonitor { get; set; }
         public bool notifications { get; set; }

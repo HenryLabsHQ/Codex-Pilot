@@ -274,8 +274,6 @@ namespace CodexRalphController
                 if (closing) return;
                 MonitorHealth();
 
-                if (N<RadioButton>("LogsTab").IsChecked == true)
-                    RefreshLogs();
                 var result = await Commands.RunAsync("python.exe", 15000, Helper, "list", listLimit.ToString());
                 if (closing)
                     return;
@@ -286,6 +284,7 @@ namespace CodexRalphController
                     throw new InvalidDataException();
                 bool previousError = readError;
                 SetRows(snapshot.threads);
+                if (N<RadioButton>("LogsTab").IsChecked == true) RefreshLogs();
                 if (previousError && cfg.enabled) Notify(T("已恢复读取对话", "Thread list is available again"));
                 if (manual || previousError)
                     Note(Language.Pick("已刷新   ·   ", "Updated   ·   ") + rows.Count + Language.Pick(" 个对话", " threads"));

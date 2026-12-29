@@ -4,7 +4,7 @@
 
 **在一个窗口里管理多个 Codex 对话。该继续时续跑，该你决定时停下。**
 
-[![下载 Windows x64 测试版](https://img.shields.io/badge/Windows_x64-下载测试版-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.4/CodexPilot-Setup.exe)
+[![下载 Windows x64 测试版](https://img.shields.io/badge/Windows_x64-下载测试版-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.5/CodexPilot-Setup.exe)
 [![MIT 许可证](https://img.shields.io/badge/License-MIT-606068?style=for-the-badge)](LICENSE)
 
 [English](README.md) · [发布说明](https://github.com/HenryLabsHQ/Codex-Pilot/releases) · [反馈问题](https://github.com/HenryLabsHQ/Codex-Pilot/issues)
@@ -18,22 +18,24 @@
 ## 三步开始
 
 1. **准备 Codex。** 在 Windows 10 或 11 的 64 位电脑上登录 Codex，并打开一个测试对话。需要默认的 `%USERPROFILE%\.codex` 目录和支持 `codex queue --resume` 的本地程序。
-2. **[下载并双击安装包](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.4/CodexPilot-Setup.exe)。** 安装器会检查 Python 3.9+ 和 Node.js 18+。缺少组件时，会先征得同意再调用 WinGet。安装后重启 Codex，在 Hooks 设置中查看 Stop 命令，自行决定是否信任。测试版暂未数字签名，发布页附有 SHA-256 校验值。
-3. **从桌面打开 Codex Pilot。** 勾选测试对话，保存指令，首次建议把「最大轮数」设为 2，再点「启动守护」。最小化后仍可运行。点击「停止守护」或关闭窗口即可停止新的续跑，已提交的任务会留在 Codex。
+2. **[下载并双击安装包](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.5/CodexPilot-Setup.exe)。** 安装器会检查 Python 3.9+ 和 Node.js 18+。缺少组件时，会先征得同意再调用 WinGet。安装后重启 Codex，在 Hooks 设置中查看 Stop 命令，自行决定是否信任。测试版暂未数字签名，发布页附有 SHA-256 校验值。
+3. **从桌面打开 Codex Pilot。** 勾选测试对话，保存指令，首次建议把「最大轮数」设为 2，再点「启动守护」。Pilot 可最小化或收至托盘。点「停止守护」可停止新的续跑，已提交的任务会留在 Codex。
 
-## Beta 4 有哪些变化
+## Beta 5 · 断线后原地继续
 
-**已安装 Beta 3？** 打开「设置 → 检查更新」，停止守护后即可安装。
+网络或代理中断时，Codex 的输入框旁可能只剩一个「继续」按钮，队列里没有消息。勾选受影响的对话，点「启动守护」。Pilot 会检查失败的那一轮，再点击 Codex 原生「继续」。**恢复连接时不会发送模板。** 恢复运行后，正常的续跑规则仍然生效。
 
-- **运行看板**显示守护时长、续跑次数、限额重试和判定完成数。统计取自近 24 小时内保留的本机日志。对话状态会提示暂停原因、待审批事项和已知额度重置时间。
-- 明确休眠的对话会显示预计唤醒时间。连续 15 分钟没看到新活动时，Pilot 会提示检查，不会因此补发指令。
-- Pilot 开着时，守护进程意外退出会自动尝试恢复，10 分钟内最多 3 次。手动停止后不会重启。
-- 可在设置里开启关闭到托盘和登录 Windows 时启动，两项默认关闭。每次打开软件都需要手动启动守护。系统勿扰设置可能会静音通知。
-- **反馈问题**会在 GitHub 打开草稿，只预填软件版本、状态和数量。不会附带指令、对话名或原始日志，由你检查后提交。
+- **看得见暂停原因。** 侧栏会显示错误码、重试倒计时或等待原因。只有检测到新一轮运行，才会在运行看板里显示已恢复。
+- **保持 Codex 可见。** 打开一个桌面版窗口，展开侧栏，让勾选的对话可见且名称不重复。Pilot 可能短暂切换对话，确认输入框为空后操作，再尝试切回原对话。正在输入时优先让你操作。
+- **防止重复。** 连续无进展时，三次尝试前至少分别等待 5 秒、30 秒、120 秒。三次失败后暂停。点击结果未确认时，不会自动对同一轮重复点击。
+- **随时可关。** 「设置 → 网络中断后原地继续」默认打开，仅在手动启动守护后生效。当前支持中文和英文的原生「继续」按钮。若桌面版改变界面，Pilot 可能需要等待你处理。
+- **尊重手动停止。** 手动中断、登录或权限问题、待审批、普通 429 和额度用尽不按断网处理。
+
+已装 Beta 3 或 Beta 4，可以打开「设置 → 检查更新」，停止守护后安装。
 
 ## 怎么更新
 
-**还在用 Beta 1 或 Beta 2？** 旧版没有更新提醒。请先停止守护、退出 Pilot，再运行一次[新版安装包](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.4/CodexPilot-Setup.exe)。模板、指令、勾选和暂停记录都会保留。
+**还在用 Beta 1 或 Beta 2？** 旧版没有更新提醒。请先停止守护、退出 Pilot，再运行一次[新版安装包](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.5/CodexPilot-Setup.exe)。模板、指令、勾选和暂停记录都会保留。
 
 点击左侧栏底部的齿轮打开「设置」。Pilot 运行期间每 24 小时检查一次 GitHub 上的公开版本，包含测试版。你也可以手动检查、关闭自动检查，或将提醒推迟一天。发现新版时，侧栏会显示更新摘要，守护照常运行。
 

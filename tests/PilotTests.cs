@@ -241,6 +241,39 @@ internal static class PilotTests
         a.status = "running";
         c.SetRows(rows);
         Check(meta.Text.Contains("等待确认") && retry.Visibility != Visibility.Visible && !wake.IsEnabled, "Approval state was not protected.");
+        a.status = "error";
+        a.approvalRequired = false;
+        a.pauseReason = "network_wait";
+        a.lastTurnId = "unique-failure";
+        a.networkRecovery = a.networkError = true;
+        a.errorStatus = 503;
+        a.pauseUntil = DateTimeOffset.UtcNow.AddSeconds(25).ToUnixTimeMilliseconds();
+        c.SetRows(rows);
+        Check(meta.Text.Contains("503") && retry.IsEnabled && retry.Content.ToString() == "原地继续" &&
+            wake.Visibility != Visibility.Visible, "Network failure offered prompt submission.");
+        Click(w, "ResumeThread");
+        Check(Read().threads[A].resumeErrorTurn == a.lastTurnId && !retry.IsEnabled, "Retry not tied to failed turn.");
+        a.pauseReason = "network_starting";
+        c.SetRows(rows);
+        Check(meta.Text.Contains("等待运行") && retry.Visibility != Visibility.Visible, "Repeated native click was offered.");
+        Check(NativeContinue.IsContinue("继续","button size-token-button-composer") &&
+            NativeContinue.IsContinue("Continue","size-token-button-composer") &&
+            !NativeContinue.IsContinue("Send","size-token-button-composer") &&
+            !NativeContinue.IsContinue("继续","message-action"), "Wrong native action selector.");
+        a.pauseReason = "";
+        cfg.enabled = false;
+        c.SetRows(new List<ThreadRow>{a});
+        Check(!Control<Button>(w,"WakeChecked").IsEnabled && meta.Text.Contains("启动守护"), "Network pause offered batch send.");
+        var option = Control<CheckBox>(w, "NetworkRecovery");
+        Check(option.IsChecked == true, "Network recovery default missing.");
+        option.IsChecked = false; // TogglePattern does not raise Click
+        string settings = Path.Combine(Home, "pilot-settings.json");
+        Check(!Json.Deserialize<PilotPreferences>(File.ReadAllText(settings, Utf8)).networkRecovery,
+            "Accessibility toggle did not persist.");
+        Click(w, "NetworkRecovery");
+        Check(Json.Deserialize<PilotPreferences>(File.ReadAllText(settings, Utf8)).networkRecovery,
+            "Mouse toggle did not persist.");
+        Console.WriteLine("PASS network countdown, native Continue only, turn-bound retry and duplicate protection");
         w.Close();
         Check(!Read().enabled, "Normal shutdown did not pause the fixture.");
         Console.WriteLine("PASS pause labels, duplicate retry prevention, quota wait, interruption and approval state");
