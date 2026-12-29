@@ -8,7 +8,7 @@ async function main() {
   const payload = JSON.parse(raw || "{}");
   const id = String(payload?.session_id || "").trim();
   const cfg = readConfig();
-  if (!enabled(cfg, id)) return null;
+  if (!enabled(cfg, id) || cfg.recoveryOnly === true) return null;
   const row = tail(id);
   if (!row) return null;
   const turn = String(payload.turn_id || row.lastTurnId || "");

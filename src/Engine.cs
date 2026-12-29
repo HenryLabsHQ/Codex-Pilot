@@ -171,7 +171,7 @@ namespace CodexRalphController
 
         async Task ToggleGuard()
         {
-            if (starting || closing || installing || (sending && !cfg.enabled))
+            if (starting || closing || installing || ((sending || preflighting || Modal) && !cfg.enabled))
                 return;
             HideGuardNotice();
             if (cfg.enabled || daemon != null || stopFailed)
@@ -219,6 +219,7 @@ namespace CodexRalphController
             Status();
             try
             {
+                if (!await RunChecks(true) || closing || installing || Modal) return;
                 daemon = LaunchMonitor();
                 // Stop hooks read the same switch. Stay paused until the child has registered.
                 for (int i = 0; i < 80; i++)
@@ -230,6 +231,13 @@ namespace CodexRalphController
                         break;
                     if (ReadPid() != daemon.Id)
                         continue;
+                    if (installing || Modal || !ready || readError || checkKey != CheckKey() ||
+                        NeedsSave(rows.Where(r=>Picked(r.id)).Select(r=>r.id).ToArray()))
+                    {
+                        stopFailed = !StopProcess();
+                        GuardNotice(T("启动期间配置已变动，请保存后重试。", "Settings changed during startup. Save and retry."));
+                        return;
+                    }
                     if (!Change(c =>
                     {
                         c.enabled = true;
@@ -263,7 +271,7 @@ namespace CodexRalphController
             }
         }
 
-        async Task Refresh(bool manual)
+        async Task Refresh(bool manual, bool scheduled = false)
         {
             if (refreshing || closing)
                 return;
@@ -273,7 +281,17 @@ namespace CodexRalphController
                 if (cfg.enabled && !starting && !stopFailed && !Alive()) await RecoverMonitor();
                 if (closing) return;
                 MonitorHealth();
+                if (scheduled && !InventoryDue())
+                {
+                    if (Window.IsVisible && Window.WindowState != WindowState.Minimized)
+                    {
+                        if (N<RadioButton>("LogsTab").IsChecked == true) RefreshLogs();
+                        else { Header(); RenderRows(); }
+                    }
+                    return;
+                }
 
+                string before = InventoryStamp();
                 var result = await Commands.RunAsync("python.exe", 15000, Helper, "list", listLimit.ToString());
                 if (closing)
                     return;
@@ -283,7 +301,10 @@ namespace CodexRalphController
                 if (snapshot == null || snapshot.threads == null)
                     throw new InvalidDataException();
                 bool previousError = readError;
+                bool stable = before.Length > 0 && before == InventoryStamp();
                 SetRows(snapshot.threads);
+                inventoryStamp = stable ? InventoryStamp() : "";
+                lastInventory = Clock;
                 if (N<RadioButton>("LogsTab").IsChecked == true) RefreshLogs();
                 if (previousError && cfg.enabled) Notify(T("已恢复读取对话", "Thread list is available again"));
                 if (manual || previousError)

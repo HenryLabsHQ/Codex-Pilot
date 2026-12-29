@@ -180,6 +180,28 @@ queue.close()
             Check(Field<bool>(c,"ready") && Field<List<ThreadRow>>(c, "rows").Count == 5, "Unexpected inventory: " + Feedback(c));
             CheckCalls(0);
             Console.WriteLine("PASS hidden WPF startup + read-only simulated SQLite inventory");
+            Click(c, "ShowChecks");
+            Wait(c, () => !Field<bool>(c,"preflighting"));
+            Check(Field<int>(c,"checkFailures")==0 && Field<int>(c,"checkWarnings")>0 &&
+                UI<StackPanel>(c,"CheckRows").Children.Count>=7 && !Read().enabled && !File.Exists(PidPath),
+                "Manual checks failed or started the guard");
+            Click(c,"CloseTools");
+            string record = Path.Combine(home, "hooks", "ralph-state.json");
+            File.WriteAllText(record, "{broken", Utf8);
+            Click(c,"Guard");
+            WaitIdle(c);
+            Check(!Read().enabled && !File.Exists(PidPath) && Field<int>(c,"checkFailures")>0 &&
+                UI<Border>(c,"GuardNotice").Visibility==Visibility.Visible &&
+                File.ReadAllText(record)=="{broken","Invalid state was overwritten or failed to block launch");
+            File.Delete(record);
+            Click(c,"Refresh");
+            WaitIdle(c);
+            var due = typeof(Controller).GetMethod("InventoryDue", BindingFlags.NonPublic | BindingFlags.Instance);
+            Check(!(bool)due.Invoke(c,null), "Quiet inventory forced a helper launch");
+            File.AppendAllText(Path.Combine(home,"fixture-1.jsonl"),"\n",Utf8);
+            Check((bool)due.Invoke(c,null), "Rollout change missed by the inventory cache");
+            CheckCalls(0);
+            Console.WriteLine("PASS local preflight, damaged state blocks launch, idle cache and immediate file invalidation");
             UI<TextBox>(c, "Search").Text = "ALPHA";
             Check(UI<StackPanel>(c, "ThreadStack").Children.Count == 4, "Filter mismatch");
             Click(c, "WakeChecked");
@@ -198,6 +220,8 @@ queue.close()
             Console.WriteLine("PASS stub exit 37 produces failure feedback with no private output");
             UI<TextBox>(c, "Search").Clear();
             string first = Start(c);
+            Check(Field<int>(c,"checkFailures")==0 && !UI<RadioButton>(c,"RecoveryMode").IsEnabled,
+                "Automatic preflight did not run or mode can change mid-run");
             var crashed = Field<Process>(c,"daemon");
             crashed.Kill();
             crashed.WaitForExit();

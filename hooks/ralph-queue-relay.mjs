@@ -237,8 +237,14 @@ export function tail(id) {
 
 // A failed turn has its own Continue button in Codex. Never enqueue text for it.
 // Use a one-use permit bound to the daemon, guard run, thread and exact terminal event.
-export function recoverNetwork(id, row, run, execute) {
-  if (!row?.lastTurnId || row.status !== "error" || !row.networkError) return false;
+function probeRoute(id) {
+  const r = spawnSync("python", [path.join(hooks,"ralph-helper.py"), "probe", id],
+    { windowsHide:true, encoding:"utf8", timeout:3500, maxBuffer:4096 });
+  return r.status === 0 ? r.stdout.trim() : "unknown";
+}
+export function recoverNetwork(id, row, run, execute, probe = probeRoute) {
+  const quota = row?.nativeQuota === true && row.status === "limited";
+  if (!row?.lastTurnId || (!quota && (row.status !== "error" || !row.networkError))) return false;
   const turn = row.lastTurnId, now = Date.now();
   const ticket = update(id, s => {
     const cfg = readConfig();
@@ -250,12 +256,14 @@ export function recoverNetwork(id, row, run, execute) {
     const pause = (why, until = 0) => setPause(s, id, why, turn, key, until);
     if (s.pending?.sending && s.pending.expires > now) return;
     if (s.pending?.sending && s.pending.turn === turn) return pause("queue_failed");
-    if (s.pauseTurn === turn && ["quota","interrupted","completed","stalled","queue_failed",
-        "stop_phrase","needs_input"].includes(s.pauseReason)) return;
+    if (s.pauseTurn === turn && ((!quota && s.pauseReason === "quota") || ["interrupted","completed","stalled","queue_failed",
+        "stop_phrase","needs_input"].includes(s.pauseReason))) return;
     if (row.stopPhraseHit) return pause("stop_phrase");
     if (limited(s, t)) return pause("max_loops");
     if (row.approvalRequired) return pause("needs_input");
-    if (row.queued || row.queueUnknown || row.quotaLimited || !row.networkRecovery) return;
+    if (row.queued || row.queueUnknown || (quota ? !cfg.recoveryOnly || !row.quotaLimited :
+        row.quotaLimited || !row.networkRecovery)) return;
+    if (quota && (s.recoveredTurn === turn || s.cliQuota)) return;
     if (s.nativePending?.expires > now) return;
     if (s.nativePending) {
       // A lost reply is ambiguous. It may have landed just before the helper went away.
@@ -271,25 +279,41 @@ export function recoverNetwork(id, row, run, execute) {
       if (s.networkRun !== run || (row.hasProgress && row.lastProgressAt > (s.networkClickAt || 0)))
         s.networkAttempts = 0;
       s.networkRun = run;
-      if (s.networkAttempts >= 3) return pause("network_limit");
+      // Once quick retries are spent, keep monitoring without rapid model calls.
+      if (s.networkAttempts >= 3) return pause("network_check", now + 300000);
       const wait = Math.max([5,30,120][s.networkAttempts || 0], bounded(cfg.delaySeconds, 4, 0, 600));
       return pause("network_wait", now + wait * 1000);
     }
-    if (!manual && (s.pauseReason === "network_limit" || now < s.pauseUntil)) return;
+    if (!manual && now < s.pauseUntil && !(quota && s.pauseReason === "quota")) return;
     if (manual) {
       s.networkRun = run;
       s.networkAttempts = 0;
     }
-    s.nativePending = { token: randomUUID(), turn, stamp: row.lastEventTime, run, key,
-      expires: now + 25000, pid: process.pid };
+    s.nativePending = { token: randomUUID(), turn, stamp: row.lastEventTime, run, key, quota,
+      slow: s.networkAttempts >= 3, attempts: s.networkAttempts || 0, lastClick: s.networkClickAt || 0,
+      expires: now + 32000, pid: process.pid };
     return s.nativePending;
   });
   if (!ticket) return false;
-  const fresh = tail(id);
-  let result = 14;
-  if (fresh?.networkError && fresh.networkRecovery && fresh.status === "error" && fresh.lastTurnId === turn &&
+  let result = 14, ready = true;
+  const route = probe(id);
+  if (ticket.slow) {
+    // Local reachability alone cannot establish upstream health. Without fresh successful
+    // traffic allow a single native trial, then space trials 10, 20, and up to 30 min apart.
+    const cooldown = Math.min(1800000, 300000 * 2 ** Math.min(3, ticket.attempts-3));
+    ready = route === "healthy" || (["system","listening"].includes(route) && Date.now()-ticket.lastClick >= cooldown);
+    if (!ready) result = 16;
+  } else if (route === "offline" || route === "unknown") {
+    // A known local service is down, or the probe itself failed. Do not touch
+    // the desktop. Retry this cheap check without spending a native attempt.
+    ready = false;
+    result = 15;
+  }
+  const fresh = ready ? tail(id) : null;
+  if (fresh && (quota ? fresh.nativeQuota && fresh.status === "limited" && fresh.quotaLimited :
+      fresh.networkError && fresh.networkRecovery && fresh.status === "error" && !fresh.quotaLimited) && fresh.lastTurnId === turn &&
       fresh.lastEventTime === ticket.stamp && !fresh.queued && !fresh.queueUnknown && !fresh.stopPhraseHit &&
-      !fresh.approvalRequired && !fresh.quotaLimited && enabled(readConfig(), id, run)) {
+      !fresh.approvalRequired && enabled(readConfig(), id, run)) {
     try { result = execute(ticket.token); } catch { result = -1; }
   }
   update(id, s => {
@@ -297,16 +321,25 @@ export function recoverNetwork(id, row, run, execute) {
     delete s.nativePending;
     const after = Date.now();
     const wait = {10:"network_window",11:"network_busy",12:"network_title",
-      13:"network_button",14:"network_changed",15:"network_offline"}[result];
+      13:"network_button",14:"network_changed",15:"network_offline",16:"network_check"}[result];
     if (wait) {
       // These outcomes are guaranteed pre-click. Recheck later without using a retry.
-      const later = after + (result === 11 ? 7000 : result === 15 ? 30000 : 45000);
+      const later = after + (result === 16 || (ticket.slow && result === 15) ? 300000 :
+        result === 11 ? 7000 : result === 15 ? 30000 : 45000);
       if (s.pauseReason === wait && s.pauseTurn === turn) {
         s.pauseUntil = later;
         s.resumeKey = ticket.key;
       } else setPause(s, id, wait, turn, ticket.key, later);
     } else {
       s.networkClicked = turn;
+      if (quota) {
+        s.networkQuota = turn;
+        if (row.proxyRecovered && (!row.quotaResetAt || row.quotaResetAt > after)) {
+          s.proxyRetried = true;
+          s.lastStopAt = after;
+        }
+        log("QUOTA_NATIVE_RETRY", id);
+      }
       s.networkClickAt = after;
       s.networkAttempts = (s.networkAttempts || 0) + 1;
       setPause(s, id, result === 0 ? "network_starting" : "network_unconfirmed",
@@ -320,12 +353,19 @@ export function recoverNetwork(id, row, run, execute) {
 export function observeNetworkResult(id, row, run) {
   if (!row?.lastTurnId || !["running","idle","limited","error","aborted"].includes(row.status)) return;
   update(id, s => {
-    if (!enabled(readConfig(), id, run) || !s.networkClicked || s.networkClicked === row.lastTurnId) return;
+    if (!enabled(readConfig(), id, run) || !s.networkClicked) return;
+    if (s.networkClicked === row.lastTurnId) {
+      if (s.pauseReason === "network_starting" && Date.now() >= s.pauseUntil)
+        return setPause(s,id,"network_unconfirmed",row.lastTurnId,s.resumeKey);
+      return;
+    }
+    const quota = s.networkQuota === s.networkClicked;
+    delete s.networkQuota;
     if (s.pauseTurn === s.networkClicked && s.pauseReason?.startsWith("network_")) clearPause(s);
     delete s.networkClicked;
     if (row.status === "idle") s.networkAttempts = 0;
     log(row.status === "error" ? "NETWORK_FAILED_AGAIN" :
-      ["running","idle"].includes(row.status) ? "NETWORK_RESUMED" : "NETWORK_CHANGED", id);
+      ["running","idle"].includes(row.status) ? (quota ? "QUOTA_NATIVE_RESUMED" : "NETWORK_RESUMED") : "NETWORK_CHANGED", id);
     return null;
   });
 }
@@ -342,6 +382,12 @@ function check(s, cfg, id, row, turn, message, source) {
   const pause = (reason, when = 0, quota = "") => ({ reason, when, quota, key });
   if (!row.id || !turn || row.lastTurnId !== turn) return { skip: true };
   if (row.status === "aborted") return pause("interrupted");
+  if (s.networkClicked === turn || s.nativePending?.turn === turn) return { skip:true };
+  if (cfg.recoveryOnly === true) {
+    if (row.approvalRequired) return pause("needs_input");
+    if (row.quotaLimited && !row.nativeQuota) return pause("quota", reset, quotaKey);
+    return { skip:true };
+  }
   if (row.status === "error" && row.networkError) return { skip: true };
   // The parent may have exited after handing a command to the CLI and
   // before the result was persisted. Do not blindly replay an uncertain send.
@@ -547,7 +593,7 @@ export function dispatch(id, token, kind) {
     const p = s.pending;
     if (!p || p.token !== token || p.kind !== kind || p.sending || p.due > Date.now()) return;
     const cfg = readConfig();
-    if (!enabled(cfg, id, p.runId) || p.expires <= Date.now() || digest(phrase(cfg, id)) !== p.stop
+    if (!enabled(cfg, id, p.runId) || cfg.recoveryOnly === true || p.expires <= Date.now() || digest(phrase(cfg, id)) !== p.stop
         || !row || row.lastTurnId !== p.turn || String(cfg.threads[id].resumeKey || "") !== p.resumeKey) {
       delete s.pending;
       return null;
@@ -579,7 +625,8 @@ export function dispatch(id, token, kind) {
   if (job.prompt.startsWith("-")) args.push("--message=" + job.prompt);
   else args.push("--message", job.prompt);
   if (job.resume) args.push("--resume");
-  if (!enabled(readConfig(), id, job.runId)) { cancel(id, token); return null; }
+  const live = readConfig();
+  if (!enabled(live, id, job.runId) || live.recoveryOnly === true) { cancel(id, token); return null; }
   const res = spawnSync(exe, args, { windowsHide: true, timeout: 60000, encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1024 * 1024 });
   const ok = res.status === 0 && !res.error;

@@ -627,11 +627,129 @@ def proxy_recovered(tid, event_ms, now, retried_at=0):
         return False
 
 
-def list_threads(limit=40, only=None, watch=False):
+def local_endpoint():
+    """Only inspect the active provider's loopback address. Never return credentials."""
+    from urllib.parse import urlsplit
+    try:
+        raw = (CODEX_HOME / "config.toml").read_text(encoding="utf-8-sig")
+        try:
+            import tomllib
+            parsed = tomllib.loads(raw)
+            provider = as_dict(parsed.get("model_providers")).get(parsed.get("model_provider"))
+            address = as_dict(provider).get("base_url")
+        except ImportError:  # Python 3.9/3.10: accept only simple quoted values.
+            top = re.split(r"(?m)^\s*\[", raw, maxsplit=1)[0]
+            key = re.search(r"""(?m)^\s*model_provider\s*=\s*["']([\w.-]+)["']""", top)
+            if not key:
+                return None
+            part = re.search(r"""(?m)^\s*\[model_providers\.["']?""" + re.escape(key[1]) +
+                             r"""["']?\]\s*$([^[]*)""", raw)
+            base = part and re.search(r"""(?m)^\s*base_url\s*=\s*["']([^"']+)["']""", part[1])
+            address = base and base[1]
+        if not isinstance(address, str):
+            return None
+        url = urlsplit(address)
+        if url.scheme not in ("http", "https") or url.hostname not in ("127.0.0.1", "localhost", "::1"):
+            return None
+        return ("127.0.0.1" if url.hostname == "localhost" else url.hostname,
+                url.port or (443 if url.scheme == "https" else 80))
+    except (OSError, TypeError, ValueError, UnicodeError):
+        return None
+
+
+def transport_status():
+    endpoint = local_endpoint()
+    if not endpoint:
+        return "system"
+    import socket
+    try:
+        with socket.create_connection(endpoint, timeout=.7):
+            return "listening"
+    except OSError:
+        return "offline"
+
+
+def route_status(tid, now):
+    """Recent real traffic, matched inside the local DB. Do not generate a model request."""
+    path = CODEX_HOME.parent / ".cockpit_tools" / "codex_local_access_logs.sqlite"
+    if not path.is_file():
+        return "unknown"
+    try:
+        with closing(connect_readonly(path)) as conn:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("PRAGMA trusted_schema=OFF")
+            conn.execute("PRAGMA busy_timeout=80")
+            end = time.monotonic() + .15
+            conn.set_progress_handler(lambda: time.monotonic() > end, 1000)
+            recent = conn.execute("""
+                WITH route AS (
+                  SELECT api_key_id,client_instance_id,requested_model,request_kind
+                  FROM request_logs JOIN request_diagnostics USING(request_id)
+                  WHERE client_thread_id=? AND request_kind='text' AND api_key_id<>''
+                    AND client_instance_id<>'' AND requested_model<>'' AND timestamp BETWEEN ? AND ?
+                  ORDER BY timestamp DESC LIMIT 1
+                )
+                SELECT r.success,r.http_status,r.timestamp FROM route f JOIN request_logs r
+                    USING(api_key_id,client_instance_id,requested_model,request_kind)
+                WHERE r.timestamp BETWEEN ? AND ? ORDER BY r.timestamp DESC, r.success LIMIT 2
+                """, (tid, now-7*86400000, now, now-300000, now)).fetchall()
+            if recent and recent[0][0] == 0 and recent[0][1] in (401,403,408,429,500,502,503,504):
+                return "failed"
+            if len(recent) == 2 and all(ok and code == 200 for ok, code, _ in recent):
+                return "healthy"
+    except (OSError, sqlite3.Error):
+        pass
+    return "unknown"
+
+
+def service_check(tid):
+    status = transport_status()
+    if status == "listening" and read_json(CODEX_HOME / "pilot-settings.json").get("proxyRecovery", True):
+        route = route_status(tid, int(time.time()*1000))
+        if route in ("healthy", "failed"):
+            return route
+    return status
+
+
+def preflight():
+    cfg = read_json(CONFIG_FILE)
+    selected = {k for k, t in as_dict(cfg.get("threads")).items() if as_dict(t).get("enabled") is True}
+    report = dict(python=sys.version_info >= (3,9), inventory=False, queue=False, selected=len(selected),
+                  found=0, errors=0, interrupted=0, blocked=0, duplicate=0, transport=transport_status(),
+                  state=not STATE_FILE.exists() or isinstance(read_json(STATE_FILE).get("sessions"), dict))
+    try:
+        items = list_threads(watch=True)
+        report["found"] = len(items)
+        report["inventory"] = bool(items and any(x["status"] != "unknown" for x in items))
+        report["queue"] = not any(x["queueUnknown"] for x in items) if items else not get_queued_threads()[1]
+        report["errors"] = sum(x["networkError"] for x in items)
+        report["interrupted"] = sum(x["status"] == "aborted" for x in items)
+        report["blocked"] = sum(x["queued"] or x["approvalRequired"] for x in items)
+        if selected and items:
+            names = load_index_names()
+            with closing(connect_readonly(database("state"))) as conn:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(threads)")}
+                fields = ", ".join(k if k in cols else "NULL" for k in ("name","title"))
+                query = "SELECT id, " + fields + " FROM threads" + (" WHERE archived=0" if "archived" in cols else "")
+                titles, owners = {}, {}
+                for k, name, title in conn.execute(query):
+                    if k in selected:
+                        titles[k] = str(names.get(k) or name or title or "").strip().casefold()
+                    for value in (names.get(k), name, title):
+                        if value:
+                            owners.setdefault(str(value).strip().casefold(), set()).add(k)
+                report["duplicate"] = sum(not title or len(owners.get(title, ())) > 1 for title in titles.values())
+    except (OSError, ValueError, RuntimeError, sqlite3.Error):
+        report["inventory"] = False
+    return report
+
+
+def list_threads(limit=40, only=None, watch=False, track=False):
     cfg = read_json(CONFIG_FILE)
     threads = as_dict(cfg.get("threads"))
     selected = {k for k, v in threads.items() if isinstance(v, dict) and v.get("enabled") is True}
-    records = thread_records(0 if watch else limit, selected, only)
+    include = selected if watch else selected | {k for k, v in threads.items() if as_dict(v).get("group")}
+    records = thread_records(0 if watch else limit, include, only)
     if not records:
         return []
     names = {} if watch or only is not None else load_index_names()
@@ -655,6 +773,7 @@ def list_threads(limit=40, only=None, watch=False):
         tail = inspect_rollout_tail(rollout, phrase, cache)
         tail["networkRecovery"] = (not prefs_path.exists() or bool(prefs)) and prefs.get("networkRecovery", True) is True
         tail["networkAttempts"] = count(state.get("networkAttempts")) or 0
+        tail["recoveryOnly"] = cfg.get("recoveryOnly") is True
         if str(state.get("pauseReason", "")).startswith("network_") and (
                 state.get("pauseTurn") != tail["lastTurnId"] or not cfg.get("enabled") or tid not in selected):
             state = dict(state, pauseReason="", pauseUntil=0, pauseAt=0)
@@ -669,6 +788,12 @@ def list_threads(limit=40, only=None, watch=False):
             retried_at = count(state.get("lastStopAt")) if state.get("proxyRetried") else 0
             if retried_at is not None:
                 tail["proxyRecovered"] = proxy_recovered(tid, epoch_ms(tail.get("lastEventTime")), now, retried_at)
+        held = 0
+        if state.get("pauseReason") == "quota" and state.get("pauseTurn") == tail["lastTurnId"]:
+            held = count(state.get("pauseUntil")) or 0
+        deadline = max(tail["quotaResetAt"], held)
+        tail["nativeQuota"] = bool(tail["recoveryOnly"] and tail["networkRecovery"] and tail["quotaLimited"] and
+                                   (tail.get("proxyRecovered") or 0 < deadline <= now))
         if tail["totalTokens"] is None and count(db_tokens):
             tail["totalTokens"] = db_tokens
         try:
@@ -689,6 +814,8 @@ def list_threads(limit=40, only=None, watch=False):
         if watch:
             for key in ("name", "rolloutPath", "cwd"):
                 rows[-1].pop(key, None)
+            if track:
+                rows[-1]["watchFile"] = str(CODEX_HOME / rollout) if rollout else ""
     if cache != before:
         save_index(cache)
     return rows
@@ -717,10 +844,12 @@ def native_target(token):
             return {}
         row = rows[0]
         limit = thread.get("maxLoops") or 0
-        if (row.get("status") != "error" or not row["networkError"] or not row["networkRecovery"]
+        quota = bool(pending.get("quota") and row["nativeQuota"] and row["status"] == "limited")
+        if ((not quota and (row.get("status") != "error" or not row["networkError"] or not row["networkRecovery"]))
+                or bool(pending.get("quota")) != quota
                 or row["lastTurnId"] != pending.get("turn") or row["lastEventTime"] != pending.get("stamp")
                 or row["queued"] or row["queueUnknown"] or row["approvalRequired"] or row["stopPhraseHit"]
-                or row["quotaLimited"] or (limit and row["loopCount"] >= limit)):
+                or (row["quotaLimited"] and not quota) or (limit and row["loopCount"] >= limit)):
             return {}
         names = load_index_names()
         title = str(names.get(tid) or row["name"]).strip()
@@ -729,14 +858,15 @@ def native_target(token):
         # The accessibility tree identifies a conversation by its title. Never guess on duplicates.
         with closing(connect_readonly(database("state"))) as conn:
             cols = {c[1] for c in conn.execute("PRAGMA table_info(threads)")}
-            query = "SELECT id, " + ("name" if "name" in cols else "NULL") + ", title FROM threads"
+            fields = ", ".join(k if k in cols else "NULL" for k in ("name","title"))
+            query = "SELECT id, " + fields + " FROM threads"
             if "archived" in cols:
                 query += " WHERE archived=0"
             for other, name, fallback in conn.execute(query):
                 if other != tid and any(str(v or "").strip().casefold() == title.casefold()
                                         for v in (name, names.get(other), fallback)):
                     return {}
-        return dict(name=title, id=tid, turn=pending["turn"], code=row["errorStatus"],
+        return dict(name=title, id=tid, turn=pending["turn"], code=-1 if quota else row["errorStatus"],
                     owner=cfg["ownerPid"], daemon=daemon["pid"])
     return {}
 
@@ -748,7 +878,11 @@ if __name__ == "__main__":
         limit = max(1, int(sys.argv[2])) if len(sys.argv) > 2 else 40
         print(json.dumps({"threads": list_threads(limit)}, ensure_ascii=False))
     elif cmd == "watch":
-        print(json.dumps({"threads": list_threads(watch=True)}, ensure_ascii=False))
+        print(json.dumps({"threads": list_threads(watch=True, track="--track" in sys.argv[2:])}, ensure_ascii=False))
+    elif cmd == "preflight":
+        print(json.dumps(preflight()))
+    elif cmd == "probe" and len(sys.argv) == 3:
+        print(service_check(sys.argv[2]))
     elif cmd == "native-target" and len(sys.argv) == 3:
         print(json.dumps(native_target(sys.argv[2]), ensure_ascii=False))
     elif cmd == "tail" and len(sys.argv) > 2:

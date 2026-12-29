@@ -60,6 +60,7 @@ namespace CodexRalphController
                 prefs.proxyRecovery = N<CheckBox>("ProxyRecovery").IsChecked == true;
                 if (!SavePreferences()) prefs.proxyRecovery = old;
                 RenderSettings();
+                RenderGuardTools();
             };
             RenderSettings();
             if (!poll || !string.Equals(Path.GetFullPath(home), Path.Combine(
@@ -206,7 +207,7 @@ namespace CodexRalphController
 
         bool PendingSend()
         {
-            if (starting || sending || stopFailed) return true;
+            if (starting || preflighting || sending || stopFailed) return true;
             string path = Path.Combine(hooks, "ralph-state.json");
             if (!cfg.enabled || !File.Exists(path)) return false;
             try
@@ -216,7 +217,8 @@ namespace CodexRalphController
                 foreach (var item in sessions)
                 {
                     var s = item.Value as Dictionary<string, object>;
-                    if (Picked(item.Key) && s != null && s.ContainsKey("pending") && s["pending"] != null) return true;
+                    if (Picked(item.Key) && s != null && ((s.ContainsKey("pending") && s["pending"] != null)
+                        || (s.ContainsKey("nativePending") && s["nativePending"] != null))) return true;
                 }
                 return false;
             }

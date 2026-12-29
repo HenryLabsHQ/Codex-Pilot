@@ -193,13 +193,18 @@
       </UniformGrid>
      </Border>
      <Grid Grid.Row="3" Margin="-2,3,-10,0">
-      <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+      <DockPanel Margin="2,0,10,9">
+       <Button x:Name="EditGroups" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Height="32" Margin="5,0,0,0" Padding="9,0" FontSize="13"/>
+       <ComboBox x:Name="GroupFilter" Height="32" FontSize="13"/>
+      </DockPanel>
+      <ScrollViewer Grid.Row="1" x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
        <StackPanel>
         <StackPanel x:Name="ThreadStack" Margin="0,0,7,0"/>
         <Button x:Name="LoadOlder" Visibility="Collapsed" Style="{StaticResource Ghost}" Margin="4,2,10,8" Height="34" Content="{DynamicResource Text073}"/>
        </StackPanel>
       </ScrollViewer>
-      <TextBlock x:Name="Empty" Text="{DynamicResource Text007}" Style="{StaticResource Quiet}" HorizontalAlignment="Center"/>
+      <TextBlock Grid.Row="1" x:Name="Empty" Text="{DynamicResource Text007}" Style="{StaticResource Quiet}" HorizontalAlignment="Center"/>
      </Grid>
      <Border Grid.Row="4" Name="UpdateNotice" Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}"
              BorderThickness="1" CornerRadius="14" Padding="14,13" Margin="0,8,0,13" Visibility="Collapsed">
@@ -247,7 +252,7 @@
          <Path x:Name="GuardShape" Fill="{DynamicResource Page}" Data="M6 4 L19 12 L6 20 Z" Stroke="{DynamicResource Page}" StrokeThickness="2" StrokeLineJoin="Round"/>
         </Canvas></Viewbox><TextBlock x:Name="GuardText" VerticalAlignment="Center" Text="{DynamicResource Text014}"/></StackPanel>
        </Button>
-       <Button x:Name="Lang" Style="{StaticResource Ghost}" Height="34" Margin="7,0,1,0" Padding="8,0" FontWeight="DemiBold" Content="EN" ToolTip="{DynamicResource Text015}" AutomationProperties.Name="{DynamicResource Text015}"/>
+       <Button x:Name="Lang" Style="{StaticResource Ghost}" Height="34" MinWidth="43" Margin="5,0,1,0" Padding="6,0" FontWeight="DemiBold" Content="EN" ToolTip="{DynamicResource Text015}" AutomationProperties.Name="{DynamicResource Text015}"/>
        <Button x:Name="Theme" Style="{StaticResource IconButton}" Margin="1,0,3,0" ToolTip="{DynamicResource Text016}" AutomationProperties.Name="{DynamicResource Text017}">
         <Viewbox Width="18" Height="18" Margin="0,0,0,0"><Canvas Width="24" Height="24"><Path Style="{StaticResource Glyph}" Data="M21 13.5 A9 9 0 1 1 10.5 3 A7.4 7.4 0 0 0 21 13.5 Z" x:Name="ThemeShape"/></Canvas></Viewbox>
        </Button>
@@ -258,14 +263,33 @@
       </StackPanel>
      </DockPanel>
     </Border>
-    <Border Grid.Row="1" x:Name="GuardNotice" Visibility="Collapsed" Background="{DynamicResource Wash}" CornerRadius="12" BorderBrush="{DynamicResource Line}" BorderThickness="1" Padding="15,9,8,9" Margin="22,12,22,0">
+    <StackPanel Grid.Row="1">
+     <Border x:Name="ModeStrip" Padding="0,10" Margin="25,0" BorderBrush="{DynamicResource Hair}" BorderThickness="0,0,0,1">
+      <DockPanel>
+       <Border DockPanel.Dock="Left" Background="{DynamicResource Track}" CornerRadius="10" Padding="3">
+        <UniformGrid Columns="2">
+         <RadioButton x:Name="ContinuousMode" GroupName="GuardMode" Style="{StaticResource Segment}" MinWidth="97" FontSize="13" Height="30"/>
+         <RadioButton x:Name="RecoveryMode" GroupName="GuardMode" Style="{StaticResource Segment}" MinWidth="97" FontSize="13" Height="30"/>
+        </UniformGrid>
+       </Border>
+       <Button x:Name="ShowChecks" DockPanel.Dock="Right" Style="{StaticResource Soft}" Height="34" Padding="12,0">
+        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+         <Viewbox Width="16" Height="16" Margin="0,0,7,0"><Canvas Width="24" Height="24"><Path Style="{StaticResource Glyph}" Data="M12 2 L21 6 V11 C21 16 17 20 12 22 C7 20 3 16 3 11 V6 Z M8 12 L11 15 L16 9"/></Canvas></Viewbox>
+         <TextBlock x:Name="CheckLabel" VerticalAlignment="Center" FontSize="13"/>
+        </StackPanel>
+       </Button>
+       <TextBlock x:Name="ModeHint" Style="{StaticResource Quiet}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="13,0"/>
+      </DockPanel>
+     </Border>
+    <Border x:Name="GuardNotice" Visibility="Collapsed" Background="{DynamicResource Wash}" CornerRadius="12" BorderBrush="{DynamicResource Line}" BorderThickness="1" Padding="15,9,8,9" Margin="22,12,22,0">
      <DockPanel>
       <Button x:Name="DismissGuardNotice" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="×" FontSize="20" Margin="7,0,0,0" AutomationProperties.Name="{DynamicResource Text022}"/>
       <Button x:Name="StartCurrent" DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="{DynamicResource Text023}" Height="34" Padding="13,0" Margin="12,0,0,0"/>
       <TextBlock x:Name="GuardReason" FontSize="14" FontWeight="DemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
      </DockPanel>
     </Border>
-    <Grid x:Name="EditorPage" Grid.Row="2" Margin="34,24,34,23">
+    </StackPanel>
+    <Grid x:Name="EditorPage" Grid.Row="2" Margin="34,21,34,23">
      <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
@@ -297,7 +321,7 @@
           <Grid.ColumnDefinitions><ColumnDefinition Width="*" MaxWidth="366"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <ComboBox x:Name="Presets" Height="34" VerticalAlignment="Center" FontSize="13" AutomationProperties.Name="{DynamicResource Text037}"/>
           <TextBlock x:Name="NoPresets" Margin="36,0,0,0" IsHitTestVisible="False" Style="{StaticResource Quiet}" Text="{DynamicResource Text038}" Visibility="Collapsed"/>
-          <Button Grid.Column="1" x:Name="Apply" Style="{StaticResource Soft}" Height="34" Margin="8,0,0,0" Content="{DynamicResource Text039}" Padding="14,0" ToolTip="{DynamicResource Text040}"/>
+          <Button Grid.Column="1" x:Name="Apply" Style="{StaticResource Soft}" Height="34" MinWidth="66" Margin="8,0,0,0" Padding="12,0" ToolTip="{DynamicResource Text040}"><TextBlock Text="{DynamicResource Text039}"/></Button>
          </Grid>
         </DockPanel>
        </Border>
@@ -314,7 +338,7 @@
        <TextBlock Style="{StaticResource Section}" Text="{DynamicResource Text043}"/>
        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
         <TextBlock x:Name="StallHint" Style="{StaticResource Quiet}" FontSize="12" Margin="0,0,14,0"/>
-        <CheckBox x:Name="SmartStop" Style="{StaticResource Switch}" Content="{DynamicResource Text044}" VerticalAlignment="Center" FontSize="13" ToolTip="{DynamicResource Text045}"/>
+        <CheckBox x:Name="SmartStop" Style="{StaticResource Switch}" VerticalAlignment="Center" FontSize="13" ToolTip="{DynamicResource Text045}" AutomationProperties.Name="{DynamicResource Text044}"><TextBlock Text="{DynamicResource Text044}"/></CheckBox>
        </StackPanel>
       </DockPanel>
       <Grid Grid.Row="1">
@@ -463,6 +487,51 @@
      </Border>
      <TextBlock Grid.Row="5" Name="LogFooter" Style="{StaticResource Quiet}" TextWrapping="Wrap" Text="{DynamicResource Text068}" Margin="0,12,0,0"/>
     </Grid>
+   </Grid>
+   <Grid x:Name="ToolOverlay" Grid.ColumnSpan="2" Visibility="Collapsed" Background="#65000000" shell:WindowChrome.IsHitTestVisibleInChrome="True" KeyboardNavigation.TabNavigation="Cycle">
+    <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="20" Width="540" VerticalAlignment="Center" Padding="25,21,25,24">
+     <StackPanel>
+      <DockPanel Margin="0,0,0,15">
+       <Button x:Name="CloseTools" DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="×" FontSize="22"/>
+       <TextBlock x:Name="ToolTitle" FontSize="21" FontWeight="DemiBold" VerticalAlignment="Center"/>
+      </DockPanel>
+      <StackPanel x:Name="GroupsPage" Visibility="Collapsed">
+       <TextBlock x:Name="GroupHelp" Style="{StaticResource Quiet}" TextWrapping="Wrap" Margin="0,0,0,16"/>
+       <DockPanel>
+        <Button x:Name="RemoveGroup" DockPanel.Dock="Right" Style="{StaticResource Ghost}" Margin="8,0,0,0" Padding="12,0"/>
+        <ComboBox x:Name="GroupTarget" Height="36"/>
+       </DockPanel>
+       <DockPanel Margin="0,10,0,15">
+        <Button x:Name="CreateGroup" DockPanel.Dock="Right" Style="{StaticResource Primary}" Padding="13,0" Margin="8,0,0,0"/>
+        <Button x:Name="RenameGroup" DockPanel.Dock="Right" Style="{StaticResource Soft}" Padding="13,0" Margin="8,0,0,0"/>
+        <Border Style="{StaticResource Field}" Height="36" Padding="12,0"><Grid>
+         <TextBlock x:Name="GroupNameHint" Style="{StaticResource Quiet}" IsHitTestVisible="False"/>
+         <TextBox x:Name="GroupNameEdit" MaxLength="32" FontSize="13"/>
+        </Grid></Border>
+       </DockPanel>
+       <Border Background="{DynamicResource Wash}" CornerRadius="12" Padding="15,12">
+        <StackPanel>
+         <TextBlock x:Name="GroupScope" FontWeight="DemiBold" TextTrimming="CharacterEllipsis"/>
+         <TextBlock x:Name="GroupMembers" Style="{StaticResource Quiet}" TextTrimming="CharacterEllipsis" Margin="0,6,0,0"/>
+        </StackPanel>
+       </Border>
+       <UniformGrid Columns="2" Margin="0,14,0,8">
+        <Button x:Name="MoveCurrent" Style="{StaticResource Soft}" Padding="5,0" Margin="0,0,4,0"/>
+        <Button x:Name="MovePicked" Style="{StaticResource Soft}" Padding="5,0" Margin="4,0,0,0"/>
+       </UniformGrid>
+       <Button x:Name="SelectGroup" Style="{StaticResource Primary}"/>
+       <TextBlock x:Name="GroupFeedback" Style="{StaticResource Quiet}" TextWrapping="Wrap" Margin="0,12,0,0"/>
+      </StackPanel>
+      <StackPanel x:Name="HealthPage" Visibility="Collapsed">
+       <TextBlock x:Name="CheckSummary" FontWeight="DemiBold" TextWrapping="Wrap" Margin="0,0,0,5"/>
+       <ScrollViewer MaxHeight="360" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><StackPanel x:Name="CheckRows"/></ScrollViewer>
+       <DockPanel Margin="0,16,0,0">
+        <Button x:Name="Recheck" Style="{StaticResource Primary}" DockPanel.Dock="Right" Padding="16,0" Margin="15,0,0,0"/>
+        <TextBlock x:Name="CheckHelp" Style="{StaticResource Quiet}" TextWrapping="Wrap"/>
+       </DockPanel>
+      </StackPanel>
+     </StackPanel>
+    </Border>
    </Grid>
    <Grid x:Name="Overlay" Grid.ColumnSpan="2" Visibility="Collapsed" Background="#65000000" shell:WindowChrome.IsHitTestVisibleInChrome="True">
     <Border x:Name="Sheet" Background="{DynamicResource Card}" CornerRadius="20" Width="640" Height="500" Padding="26" BorderBrush="{DynamicResource Hair}" BorderThickness="1" KeyboardNavigation.TabNavigation="Cycle">

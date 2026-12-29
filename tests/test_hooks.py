@@ -342,7 +342,7 @@ class Hooks(unittest.TestCase):
         self.assertEqual(self.state().get("count"), 0)
         self.assertEqual(self.calls(), [])
 
-    def native_step(self, result=0, change="", expected=0):
+    def native_step(self, result=0, change="", expected=0, route="healthy"):
         # Exercise the production decision and re-read. Never open a real desktop.
         source = """
             import {pathToFileURL} from 'node:url';
@@ -360,11 +360,11 @@ class Hooks(unittest.TestCase):
               if (pending.token!==token || pending.turn!==row.lastTurnId) throw new Error("permit");
               calls++;
               return Number(process.argv[2]);
-            });
+            }, () => process.argv[4]);
             console.log(calls);
         """
         r = subprocess.run([NODE, "--input-type=module", "--eval", source, self.hooks/"ralph-queue-relay.mjs",
-                           str(result), change], capture_output=True, check=True, timeout=7, **self.opts)
+                           str(result), change, route], capture_output=True, check=True, timeout=7, **self.opts)
         self.assertEqual(int(r.stdout), expected)
         self.assertEqual(self.calls(), [])
 
@@ -476,7 +476,8 @@ class Hooks(unittest.TestCase):
             self.native_step(expected=1)
         self.make_failure("n3")
         self.native_step()
-        self.assertEqual(self.state()["pauseReason"], "network_limit")
+        self.assertEqual(self.state()["pauseReason"], "network_check")
+        self.assertGreater(self.state()["pauseUntil"]-int(1000*time.time()), 295000)
         self.cfg["threads"]["A"].update(resumeKey="new-key",resumeErrorTurn="other-turn")
         self.save()
         self.native_step()
@@ -484,6 +485,117 @@ class Hooks(unittest.TestCase):
         self.save()
         self.native_step(expected=1)
         self.assertEqual(self.state()["networkAttempts"],1)
+
+    def test_slow_checks_wait_offline_then_resume_without_a_message(self):
+        self.make_failure()
+        self.native_step()
+        self.due_now()
+        self.native_step(route="offline")
+        self.assertEqual(self.state()["pauseReason"], "network_offline")
+        self.assertFalse(self.state().get("networkAttempts"))
+        self.due_now()
+        self.native_step(route="listening",expected=1)
+        for i in (2,3):
+            self.make_failure("n"+str(i))
+            self.native_step()
+            self.due_now()
+            self.native_step(expected=1)
+        self.make_failure("n4")
+        self.native_step()
+        for route in ("offline", "failed", "unknown", "system", "listening"):
+            self.due_now()
+            self.native_step(route=route)
+            self.assertEqual(self.state()["networkAttempts"],3)
+            self.assertEqual(self.state()["pauseReason"],"network_check")
+        self.due_now()
+        self.native_step(route="healthy",expected=1)
+        self.assertEqual(self.state()["networkAttempts"],4)
+        self.native_step()
+        self.assertFalse(self.calls())
+
+    def test_recovery_only_ignores_normal_turns_manual_stops_and_unverified_limits(self):
+        self.cfg.update(recoveryOnly=True)
+        self.save()
+        self.assertEqual(self.hook(msg="I still have more work"), {})
+        self.trace([dict(type="task_complete",turn_id="t1",last_agent_message="More to do")])
+        self.dispatch_now()
+        self.assertFalse(self.calls())
+        self.trace([dict(type="task_started",turn_id="t2"),dict(type="turn_aborted",turn_id="t2")])
+        self.dispatch_now()
+        self.native_step()
+        self.assertEqual(self.state()["pauseReason"],"interrupted")
+        self.trace([dict(type="task_started",turn_id="t3"),
+                    dict(type="task_complete",turn_id="t3",error={"codex_error_info":"usage_limit_exceeded"})])
+        self.dispatch_now()
+        self.native_step()
+        self.assertEqual(self.state()["pauseReason"],"quota")
+        self.assertFalse(self.helper("tail","A")["nativeQuota"])
+        self.make_failure("n4")
+        self.native_step()
+        self.due_now()
+        self.native_step(expected=1)
+
+    def test_recovery_only_verified_quota_requires_native_continue(self):
+        self.cfg.update(recoveryOnly=True)
+        self.save()
+        db, now = self.proxy_fixture()
+        self.dispatch_now()
+        self.assertEqual(self.state()["pauseReason"],"quota")
+        self.assertFalse(self.helper("tail","A")["nativeQuota"])
+        with contextlib.closing(sqlite3.connect(db)) as con:
+            for i in (1,2):
+                con.execute("INSERT INTO request_logs VALUES(?,?,'key','instance','model','text',200,'',1)",
+                            (str(i),now-22000+i))
+            con.commit()
+        self.assertTrue(self.helper("tail","A")["nativeQuota"])
+        self.dispatch_now()
+        self.native_step()
+        self.assertEqual(self.state()["pauseReason"],"network_wait")
+        self.due_now()
+        self.native_step(expected=1)
+        self.native_step()
+        self.assertFalse(self.calls())
+
+        self.cfg.update(recoveryOnly=False)
+        self.save()
+        self.dispatch_now()
+        self.assertFalse(self.calls(), "A mode change replayed an uncertain native quota retry")
+
+    def test_recovery_only_honors_disabled_native_actions_on_reset(self):
+        self.cfg.update(recoveryOnly=True)
+        self.save()
+        self.trace([dict(type="task_started",turn_id="t1"),
+                    dict(type="task_complete",turn_id="t1",
+                         error={"code":"usage_limit_exceeded","resets_at":int(time.time())-60})])
+        prefs=self.home/"pilot-settings.json"
+        prefs.write_text('{"networkRecovery":false}')
+        self.assertFalse(self.helper("tail","A")["nativeQuota"])
+        self.dispatch_now()
+        self.native_step()
+        self.assertFalse(self.calls())
+        prefs.write_text('{"networkRecovery":true}')
+        self.assertTrue(self.helper("tail","A")["nativeQuota"])
+        self.native_step()
+        self.due_now()
+        self.native_step(expected=1)
+        self.due_now()
+        self.native_step()
+        self.assertEqual(self.state()["pauseReason"],"network_unconfirmed")
+        self.cfg.update(recoveryOnly=False)
+        self.save()
+        self.dispatch_now()
+        self.assertFalse(self.calls())
+
+    def test_recovery_only_cancels_pending_template_after_mode_change(self):
+        self.cfg.update(mode="queue_relay",delaySeconds=2)
+        self.save()
+        self.assertEqual(self.hook(),{})
+        self.assertTrue(self.state().get("pending"))
+        self.cfg.update(recoveryOnly=True)
+        self.save()
+        self.trace([dict(type="task_complete",turn_id="t1",last_agent_message="unfinished")])
+        self.wait(lambda:not self.state().get("pending"))
+        self.assertFalse(self.calls())
 
     def dispatch_now(self):
         # Skip polling delays in this focused test. Production decision, state,

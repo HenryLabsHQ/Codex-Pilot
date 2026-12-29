@@ -56,8 +56,28 @@ function stop() {
   process.exit(0);
 }
 
+// Cache only the selected snapshot in memory. Re-stat every tick, and refresh
+// periodically even on a quiet disk. Dispatch still performs a fresh tail read.
+const home = path.dirname(hooks);
+let cached = null, nextTrial = 0;
+function signature(files) {
+  try {
+    const db = fs.readdirSync(home).filter(n => /^(?:state|queue)_\d+\.sqlite(?:-wal)?$/.test(n))
+      .sort().map(n => path.join(home,n));
+    return [path.join(home,"ralph-loop-config.json"), path.join(home,"pilot-settings.json"),
+      path.join(hooks,"ralph-state.json"), ...db, ...files].map(file => {
+      if (!file) return "";
+      const f = fs.statSync(file,{throwIfNoEntry:false,bigint:true});
+      return f ? file+"|"+f.size+"|"+f.mtimeNs : "-";
+    }).join("\n");
+  } catch { return ""; }
+}
 function snapshot() {
-  const res = spawnSync("python", [helper, "watch"], {
+  const now = Date.now();
+  if (cached && now >= cached.at && now - cached.at < cached.ttl && cached.key &&
+      signature(cached.files) === cached.key) return cached.rows;
+  const before = signature([]);
+  const res = spawnSync("python", [helper, "watch", "--track"], {
     windowsHide: true, encoding: "utf8", timeout: 15000, maxBuffer: 8 * 1024 * 1024,
   });
   if (res.status !== 0 || !res.stdout) {
@@ -68,6 +88,14 @@ function snapshot() {
   stage = "format";
   const rows = JSON.parse(res.stdout).threads;
   if (!Array.isArray(rows)) throw new Error("Invalid snapshot");
+  const files = rows.map(r=>r.watchFile);
+  const ttl = rows.some(r=>r.quotaLimited || r.queueUnknown || r.status === "unknown") ? 9000 : 30000;
+  const key = signature(files);
+  // A write between reading a rollout and computing the fingerprint must not
+  // freeze a stale snapshot for the next 30 seconds.
+  const stable = files.every(file => file && fs.statSync(file,{throwIfNoEntry:false})?.mtimeMs < now);
+  cached = rows.length > 0 && stable && before && before === signature([]) ?
+    { rows, at:now, ttl, key, files } : null;
   return rows;
 }
 
@@ -108,9 +136,32 @@ function tick() {
     const turn = row?.lastTurnId;
     const s = state.sessions[id] || {};
     if (s.networkClicked && s.networkClicked !== turn) observeNetworkResult(id, row, run);
-    if (row?.networkError && row.status === "error") {
+    if (row?.quotaLimited && s.networkClicked === turn && !row.nativeQuota) {
+      // Never let a mode switch or expired proxy evidence turn an ambiguous
+      // native click into a second retry through the message queue.
+      if (s.pauseReason === "network_starting" && Date.now() >= s.pauseUntil)
+        observeNetworkResult(id, row, run);
       idle.delete(id);
-      if (recoverNetwork(id, row, run, nativeContinue)) break;
+      continue;
+    }
+    if ((row?.networkError && row.status === "error") || (cfg.recoveryOnly && row?.nativeQuota)) {
+      idle.delete(id);
+      const slow = s.networkAttempts >= 3 && s.networkRun === run;
+      const same = s.pauseTurn === turn && s.networkRun === run &&
+        (cfg.threads[id].resumeKey || "") === (s.resumeKey || "");
+      if (same && s.pauseReason?.startsWith("network_") &&
+          (s.pauseUntil > Date.now() || s.pauseReason === "network_unconfirmed")) continue;
+      if (slow && Date.now() < nextTrial && same) continue;
+      if (recoverNetwork(id, row, run, nativeContinue)) {
+        if (slow) nextTrial = Date.now()+20000;
+        cached = null;
+        break;
+      }
+      continue;
+    }
+    if (cfg.recoveryOnly && row && !s.pauseReason && !s.pending &&
+        (row.status === "idle" || row.status === "running") && !row.approvalRequired && !row.quotaLimited) {
+      idle.delete(id);
       continue;
     }
     // The same decision rules govern the native hook and the fallback daemon.
@@ -133,6 +184,7 @@ function tick() {
     const plan = reserve(id, turn, row.lastAssistantMessage || "", false, "daemon", run, prior, row);
     if (plan) {
       dispatch(id, plan.token, "daemon");
+      cached = null;
       // A slow command can invalidate the rest of this snapshot.
       break;
     }
@@ -156,6 +208,7 @@ function poll() {
   }
   catch {
     idle.clear();
+    cached = null;
     failures++;
     health(stage);
     if (Date.now() - lastFailure > 30000) {

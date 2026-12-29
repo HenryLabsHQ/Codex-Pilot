@@ -233,6 +233,46 @@ class Inventory(unittest.TestCase):
             stream.write(b'started","turn_id":"new"}}\n')
         self.assertEqual(self.read()["lastTurnId"], "new")
 
+    def test_preflight_checks_queue_state_duplicates_and_groups_without_prompts(self):
+        with contextlib.closing(sqlite3.connect(self.home / "state_6.sqlite")) as db:
+            db.execute("CREATE TABLE threads(id TEXT,name TEXT,rollout_path TEXT,updated_at INTEGER)")
+            db.executemany("INSERT INTO threads VALUES(?,?,?,?)", [
+                ("A","Same title",self.trace.name,2),("B","Same title",self.trace.name,1),("C","Recent",None,3)])
+            db.commit()
+        self.m.CONFIG_FILE.write_text(json.dumps({"threads":{"A":{"enabled":True},"B":{"group":"Older"}}}))
+        self.write(self.start,self.done)
+        report = self.m.preflight()
+        self.assertTrue(report["queue"] and report["inventory"] and report["state"])
+        self.assertEqual((report["found"],report["selected"],report["duplicate"]),(1,1,1))
+        self.assertNotIn("Same title",json.dumps(report))
+        self.assertNotIn("synthetic body",json.dumps(report))
+        self.assertEqual({r["id"] for r in self.m.list_threads(1)},{"A","B","C"})
+        watch = self.m.list_threads(watch=True,track=True)
+        self.assertEqual([r["id"] for r in watch],["A"])
+        self.assertEqual(Path(watch[0]["watchFile"]),self.trace)
+        self.m.STATE_FILE.write_text("corrupt",encoding="utf8")
+        (self.home/"queue_1.sqlite").write_text("corrupt",encoding="utf8")
+        report = self.m.preflight()
+        self.assertFalse(report["queue"] or report["state"])
+
+    def test_probe_only_connects_to_the_active_loopback_provider(self):
+        path = self.home/"config.toml"
+        def setup(address):
+            path.write_text('model_provider="active"\n[model_providers.inactive]\nbase_url="http://127.0.0.1:99"\n'
+                            '[model_providers.active]\nbase_url="'+address+'"\n',encoding="utf8")
+        with patch("socket.create_connection") as tcp:
+            for host in ("example.org","localhost.example.org","127.0.0.1@192.0.2.1","10.0.0.2"):
+                setup("http://"+host+":4230/v1")
+                self.assertEqual(self.m.transport_status(),"system")
+            tcp.assert_not_called()
+            setup("http://localhost:4230/v1?ignored=value")
+            self.assertEqual(self.m.transport_status(),"listening")
+            tcp.assert_called_once_with(("127.0.0.1",4230),timeout=.7)
+            tcp.side_effect = OSError()
+            self.assertEqual(self.m.transport_status(),"offline")
+            setup("https://[::1]/v1")
+            self.assertEqual(self.m.local_endpoint(),("::1",443))
+
     def test_list_tail_watch_and_pauses(self):
         with contextlib.closing(sqlite3.connect(self.home / "state_6.sqlite")) as db:
             db.execute("CREATE TABLE threads(id TEXT,title TEXT,rollout_path TEXT,updated_at INTEGER,tokens_used INTEGER)")

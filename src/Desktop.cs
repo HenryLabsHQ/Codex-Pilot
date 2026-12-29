@@ -120,6 +120,7 @@ namespace CodexRalphController
             if (!SavePreferences()) set(!value);
             if (!prefs.notifications) notices.Clear();
             RenderSettings();
+            RenderGuardTools();
         }
 
         void Option(string id, bool value, string name, string description, bool available)
@@ -211,9 +212,9 @@ namespace CodexRalphController
             Option("RepairMonitor", prefs.recoverMonitor, T("守护进程退出后自动恢复", "Restart a failed monitor"),
                 T("只恢复你已启动的守护。10 分钟内最多尝试 3 次，手动停止后不重启。",
                 "Only after you start monitoring. Up to three attempts in ten minutes. A manual stop stays stopped."), true);
-            Option("NetworkRecovery", prefs.networkRecovery, T("网络中断后原地继续", "Resume after connection failures"),
-                T("仅在守护时生效。可短暂切换 Codex 对话并点「继续」，不发送新消息。连续失败 3 次后暂停。",
-                "While monitoring, Pilot can briefly switch Codex chats to click Continue. No new message. Stops after three failed retries."), true);
+            Option("NetworkRecovery", prefs.networkRecovery, T("原生「继续」恢复", "Resume with native Continue"),
+                T("允许守护切换对话，恢复断线或仅异常模式下的额度暂停。连续中断 3 次后每 5 分钟复查。",
+                "Allow switching threads to recover disconnects and, in Recovery only, cleared quota pauses. After three failed retries Pilot checks every five minutes."), true);
             Option("DesktopNotify", prefs.notifications, T("Windows 通知", "Windows notifications"),
                 T("完成、暂停、恢复或长时间无活动时提醒。通知不含对话名称或指令。",
                 "Notify on completion, pause, recovery or inactivity. Names and prompts stay private."), available);
@@ -305,7 +306,7 @@ namespace CodexRalphController
             if (row.approvalRequired) return "needs_input";
             if (row.status == "running") return Stale(row) ? "stale" : Sleeping(row) ? "sleep" : "running";
             if (row.status == "aborted") return "interrupted";
-            if (WaitingForQuota(row)) return "quota";
+            if (WaitingForQuota(row) && !row.nativeQuota) return "quota";
             return string.IsNullOrEmpty(row.pauseReason) ? row.status : row.pauseReason;
         }
         void ObserveChanges(List<ThreadRow> fresh)
@@ -322,6 +323,7 @@ namespace CodexRalphController
                 else if (!existed) continue;
                 else if (next == "completed") Notify(T("有对话已标记完成，已暂停续跑。", "A thread was marked complete. Follow-ups paused."));
                 else if (next == "quota") Notify(T("有对话因限额暂停，详见运行看板。", "A thread hit its limit. See Activity."));
+                else if (next == "network_check") Notify(T("连接反复中断，将每 5 分钟复查。", "Repeated disconnections. Checking every five minutes."));
                 else if (next == "network_limit" || next == "network_unconfirmed" || next == "network_button" ||
                          next == "network_window" || next == "network_title" ||
                          next == "error" || next == "stalled" || next == "queue_failed" || next == "needs_input" ||

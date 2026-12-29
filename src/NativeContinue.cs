@@ -132,7 +132,8 @@ namespace CodexRalphController
         }
         static bool MatchesError(Element doc, int code)
         {
-            string pattern = code > 0 ? @"\b(?:unexpected status|http(?: status)?|status code)[: ]+" + code + @"\b"
+            string pattern = code == -1 ? @"(?:使用上限|用量上限|已达到.{0,4}限额|usage limit|hit your limit|quota exceeded)" :
+                code > 0 ? @"\b(?:unexpected status|http(?: status)?|status code)[: ]+" + code + @"\b"
                 : @"(?:stream disconnected|connection (?:was )?(?:reset|closed|refused|timed out)|timed out|"
                 + @"error sending request|unreachable|dns error|econnreset|etimedout|broken pipe|service unavailable|"
                 + @"gateway timeout|server overloaded|网络|连接超时|连接已重置|服务器繁忙)";
@@ -155,8 +156,20 @@ namespace CodexRalphController
             return null;
         }
 
-        // No action is taken on an ambiguous delivery. The daemon waits for a
-        // new rollout before reporting recovery, even after a successful Invoke.
+        // Preflight only reads the desktop. It never selects a chat or invokes a control.
+        internal static int InspectWindow()
+        {
+            try
+            {
+                var candidates = Element.RootElement.FindAll(TreeScope.Children, Condition.TrueCondition)
+                    .Cast<Element>().Where(IsDesktop).Take(2).ToArray();
+                if (candidates.Length != 1) return candidates.Length;
+                return Document(candidates[0]) == null ? 0 : 1;
+            }
+            catch { return 0; }
+        }
+
+        // The daemon waits for a new turn before reporting recovery, even after Invoke.
         internal static int CheckDesktop(Func<NativeTarget> read, bool inspectOnly)
         {
             Element window = null;

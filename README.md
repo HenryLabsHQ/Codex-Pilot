@@ -2,9 +2,9 @@
 
 # Codex Pilot
 
-**Keep several Codex threads moving without sending “continue” to each one.**
+**Watch several Codex threads. Resume interrupted work or keep unfinished tasks moving.**
 
-[![Download for Windows x64](https://img.shields.io/badge/Windows_x64-Download_beta-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.5/CodexPilot-Setup.exe)
+[![Download for Windows x64](https://img.shields.io/badge/Windows_x64-Download_beta-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.6/CodexPilot-Setup.exe)
 [![MIT license](https://img.shields.io/badge/License-MIT-606068?style=for-the-badge)](LICENSE)
 
 [简体中文](README.zh-CN.md) · [Release notes](https://github.com/HenryLabsHQ/Codex-Pilot/releases) · [Report a bug](https://github.com/HenryLabsHQ/Codex-Pilot/issues)
@@ -18,24 +18,35 @@ One thread is fixing a layout. Another is running tests. A third needs your appr
 ## Get started in three steps
 
 1. Install and sign in to Codex on 64-bit Windows 10 or 11. Pilot uses the default `%USERPROFILE%\.codex` profile. It needs a local `codex.exe` supporting `queue --thread --message --resume`. Check with `codex queue --help` if needed.
-2. [Download **CodexPilot-Setup.exe**](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.5/CodexPilot-Setup.exe) and double-click it. Setup checks Python 3.9+ with SQLite and Node.js 18+. It asks before using WinGet to install missing tools. This beta is unsigned. A SHA-256 checksum is attached to the release. Restart Codex and review the Stop hook in its Hooks settings. Setup leaves hook trust decisions to you. The desktop monitor can also detect idle threads through local records.
+2. [Download **CodexPilot-Setup.exe**](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.6/CodexPilot-Setup.exe) and double-click it. Setup checks Python 3.9+ with SQLite and Node.js 18+. It asks before using WinGet to install missing tools. This beta is unsigned. A SHA-256 checksum is attached to the release. Restart Codex and review the Stop hook in its Hooks settings. Setup leaves hook trust decisions to you. The desktop monitor can also detect idle threads through local records.
 3. Open **Codex Pilot** from the desktop. It starts paused. Select a low-risk test thread, save its prompt, set **Max turns** to 2 for a first run, then choose **Start**. You can minimize Pilot or keep it in the tray. Choose **Stop** to end monitoring. Already submitted work remains in Codex.
 
-## Beta 5 · Resume a disconnected chat
+## Beta 6 · Choose when Pilot steps in
 
-A proxy outage can leave a chat on **Continue** with no message in its queue. Select the affected chats and click **Start**. Pilot checks the failed turn and clicks the desktop app's **Continue** button. It never sends a saved prompt to recover a connection failure. Once work resumes, normal monitoring rules apply.
+| Mode | What Pilot does after you choose Start |
+| --- | --- |
+| **Continuous** (default) | Uses your saved prompt for unfinished tasks. Completion, approval, stall and turn limits still apply. |
+| **Recovery only** | Uses the desktop **Continue** button for a confirmed connection failure or a cleared quota pause. Never sends a follow-up automatically. An idle or completed thread stays quiet. |
 
-- **Watch the status.** The sidebar shows the HTTP status, retry countdown or a reason for waiting. Activity confirms a new turn before reporting a recovery.
-- **Keep Codex visible.** Leave one desktop window open, with the selected chats visible in its sidebar and their titles unique. Pilot may briefly switch chats. It checks for an empty composer and tries to return to the previous chat. New input takes priority.
-- **Avoid duplicate work.** Pilot waits at least 5, 30 and 120 seconds between consecutive attempts without progress. After three failures it pauses for review. An unconfirmed click is never automatically repeated on the same failed turn.
-- **Control recovery.** Disable **Resume after connection failures** in Settings if you prefer to retry yourself. This feature is enabled by default and works only after you start monitoring. The native button must be visible in English or Chinese. A changed interface can prevent detection.
-- **Manual stops stay stopped.** Sign-in errors, approvals, generic 429 responses and usage limits do not enter the network retry path.
+Stop monitoring to switch modes. Pilot remembers the choice and always opens paused. A manual interruption, a sign-in problem, an approval request or a generic HTTP 429 will not trigger connection recovery.
 
-Already on Beta 3 or 4? Open **Settings → Check for updates**. Stop monitoring before you install.
+### Before you leave the desk
+
+1. **Choose a group.** Open **Groups**, create a group and move the current thread or all selected threads into it. A filter only changes the list. **Select only this group** replaces the selection while monitoring is off. Removing a group keeps its threads and settings.
+2. **Run checks.** Pilot checks the local tools, selected records, queue, Codex window and local proxy before each start. You can run the same checks yourself. An unreadable queue blocks startup. An offline proxy is a warning so monitoring can wait for it. Checks send no prompts.
+3. **Keep Codex visible.** Leave one desktop window open with the sidebar expanded, unique thread titles and an empty composer. Pilot can switch to a selected chat, click its English or Chinese **Continue** button, then try to switch back. Your input takes priority. If the button is missing or a click is unconfirmed, inspect the thread in Codex. Pilot will not send a template as a fallback.
+
+### If the connection keeps dropping
+
+After consecutive failures without progress, Pilot waits at least 5, 30 and 120 seconds before trying again. It then checks every five minutes and spaces out further attempts up to 30 minutes apart without fresh evidence of recovery. A local proxy listening on a port does not prove upstream availability. **Settings → Resume with native Continue** controls automatic desktop clicks. Resumed work can use your normal Codex allowance.
+
+Pilot checks file changes between full scans. In a 61-second idle test with three simulated threads, the background monitor launched the inventory helper 3 times, down from 21 in Beta 5. Both versions detected the next change in under 3 seconds in that test. Results vary with thread activity.
+
+**Already on Beta 3, 4 or 5?** Open **Settings → Check for updates**.
 
 ## Updating Pilot
 
-**Coming from Beta 1 or Beta 2?** Stop monitoring, close Pilot and run the [Windows installer](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.5/CodexPilot-Setup.exe) once. Your prompts, presets, selected threads and pause history stay in place. Earlier builds have no built-in update checker.
+**Coming from Beta 1 or Beta 2?** Stop monitoring, close Pilot and run the [Windows installer](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.6/CodexPilot-Setup.exe) once. Your prompts, presets, selected threads and pause history stay in place. Earlier builds have no built-in update checker.
 
 Open **Settings** using the gear at the bottom of the sidebar. While Pilot is open, it checks the public GitHub releases once every 24 hours, including beta versions. You can check manually, switch off automatic checks, or snooze a release for a day. The sidebar shows a short preview without interrupting a running thread.
 
@@ -43,11 +54,11 @@ Choose **Update now** to download, verify, install and reopen Pilot. If monitori
 
 ### Resuming after a usage limit
 
-Cockpit Tools can become available before a thread's original reset time. Pilot can now notice that change without sending a test prompt. It looks for a matching quota rejection in the local Cockpit Tools log, then two recent successes on the same route and model. It allows **one early retry**. You can disable this in Settings, or choose **Retry once** on a monitored thread when you know the service is available.
+Cockpit Tools can become available before a thread's original reset time. Pilot can now notice that change without sending a test prompt. It looks for a matching quota rejection in the local Cockpit Tools log, then two recent successes on the same route and model. It allows **one early retry**. You can disable this in Settings, or, in Continuous mode, choose **Retry once** on a monitored thread when you know the service is available.
 
 If the log is missing or inconclusive, Pilot keeps the reported reset time. A generic HTTP 429 alone never triggers a follow-up. Pilot does not change your proxy configuration or switch accounts.
 
-## How it decides
+## How Continuous mode decides
 
 | When Pilot sees | What happens |
 | --- | --- |
@@ -63,7 +74,7 @@ Completion and progress checks use local rules. They can miss a result or pause 
 
 ![Per-thread token usage for sample conversations](docs/usage.png)
 
-**Usage** follows the sidebar search and selection filter. Sort by tokens or recency, hover for details, or click a row to edit the thread. Pilot loads 40 recent threads plus older selected threads. Use **Load older threads** for more.
+**Usage** follows the sidebar search, group and selection filters. Sort by tokens or recency, hover for details, or click a row to edit the thread. Pilot loads 40 recent threads plus older selected or grouped threads. Use **Load older threads** for more.
 
 Cached tokens are part of input and reasoning tokens are part of output. Missing data appears as a dash. These local counts cannot determine your bill or remaining plan percentage.
 

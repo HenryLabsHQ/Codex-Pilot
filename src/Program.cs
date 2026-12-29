@@ -13,8 +13,8 @@ using System.Windows.Threading;
 [assembly: System.Reflection.AssemblyCompany("HenryLabsHQ")]
 [assembly: System.Reflection.AssemblyProduct("Codex Pilot")]
 [assembly: System.Reflection.AssemblyDescription("Unofficial Windows companion for local Codex threads")]
-[assembly: System.Reflection.AssemblyVersion("2.1.0.5")]
-[assembly: System.Reflection.AssemblyInformationalVersion("2.1.0-beta.5")]
+[assembly: System.Reflection.AssemblyVersion("2.1.0.6")]
+[assembly: System.Reflection.AssemblyInformationalVersion("2.1.0-beta.6")]
 namespace CodexRalphController
 {
     internal static class Program
@@ -110,7 +110,7 @@ namespace CodexRalphController
         {
             get
             {
-                return N<Grid>("Overlay").Visibility == Visibility.Visible;
+                return N<Grid>("Overlay").Visibility == Visibility.Visible || ToolsOpen;
             }
         }
 
@@ -139,6 +139,7 @@ namespace CodexRalphController
             WirePilot();
             WireSettings();
             WireDesktop();
+            WireGuardTools();
             loading = false;
             LoadEditor();
             Header();
@@ -170,7 +171,7 @@ namespace CodexRalphController
                     Window.Hide();
                     return;
                 }
-                if (poll && (ExpandedDirty || Modal) && MessageBox.Show(Window, Language.Pick("还有未保存的编辑。关闭会丢弃这些草稿，确定关闭吗？", "Close and discard your unsaved edits?"), Language.Pick("未保存的更改", "Unsaved changes"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+                if (poll && (ExpandedDirty || (Modal && !ToolsOpen)) && MessageBox.Show(Window, Language.Pick("还有未保存的编辑。关闭会丢弃这些草稿，确定关闭吗？", "Close and discard your unsaved edits?"), Language.Pick("未保存的更改", "Unsaved changes"), MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
                 {
                     e.Cancel = true;
                     return;
@@ -190,7 +191,9 @@ namespace CodexRalphController
             };
             if (poll)
             {
-                timer.Tick += async (s, e) => await Refresh(false);
+                timer.Tick += async (s, e) => await Refresh(false, true);
+                Window.IsVisibleChanged += (s,e) => { if (Window.IsVisible) lastInventory = 0; };
+                Window.StateChanged += (s,e) => { if (Window.WindowState != WindowState.Minimized) lastInventory = 0; };
                 Window.Loaded += async (s, e) =>
                 {
                     timer.Start();
@@ -226,6 +229,8 @@ namespace CodexRalphController
                 cfg.presets = new List<PresetItem>();
             if (cfg.presets.Any(p => p == null) || cfg.threads.Values.Any(t => t == null))
                 throw new InvalidDataException(Language.Pick("模板或对话配置有误，已保留原文件。", "Invalid template or thread settings. The original file was preserved."));
+            cfg.groups = (cfg.groups ?? new List<string>()).Concat(cfg.threads.Values.Select(t => t.group))
+                .Where(g => !string.IsNullOrWhiteSpace(g)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (cfg.enabled)
             {
                 cfg.enabled = false;
@@ -293,6 +298,7 @@ namespace CodexRalphController
 
         bool SetPicked(ThreadRow r, bool value)
         {
+            if (starting || installing || preflighting) return false;
             if (!Change(c =>
             {
                 var t = Ensure(c, r.id, r.name);

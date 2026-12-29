@@ -26,6 +26,7 @@ namespace CodexRalphController
             switch (action)
             {
                 case "PAUSE_NETWORK_WAIT": return T("连接中断，等待原地继续", "Disconnected · waiting to resume");
+                case "PAUSE_NETWORK_CHECK": return T("连接反复中断，每 5 分钟复查", "Repeated disconnects · checking every 5 min");
                 case "PAUSE_NETWORK_OFFLINE": return T("网络离线，稍后再检查", "Offline · checking later");
                 case "PAUSE_NETWORK_WINDOW": return T("请保持 Codex 窗口打开", "Keep Codex open and visible");
                 case "PAUSE_NETWORK_BUSY": return T("正在输入或有草稿，暂不切换", "Waiting for an idle, empty composer");
@@ -36,6 +37,8 @@ namespace CodexRalphController
                 case "PAUSE_NETWORK_UNCONFIRMED": return T("恢复未确认，已暂停以免重复", "Resume unconfirmed · no repeat click");
                 case "PAUSE_NETWORK_LIMIT": return T("网络连续失败 3 次，等待你恢复", "Three retries failed · manual review");
                 case "NETWORK_RESUMED": return T("网络暂停后已恢复运行", "Resumed after a connection failure");
+                case "QUOTA_NATIVE_RETRY": return T("额度暂停后尝试原生继续", "Quota retry via native Continue");
+                case "QUOTA_NATIVE_RESUMED": return T("额度暂停后已恢复运行", "Resumed after a usage limit");
                 case "NETWORK_FAILED_AGAIN": return T("恢复后再次中断", "Connection failed again");
                 case "NETWORK_CHANGED": return T("对话状态已变化", "Conversation changed");
                 case "QUEUE_CONTINUE":
@@ -91,6 +94,7 @@ namespace CodexRalphController
                 if (when >= now.AddHours(-24) && when <= now)
                 {
                     if (action == "QUEUE_CONTINUE" || action == "BLOCK_CONTINUE") sends++;
+                    if (action == "QUOTA_NATIVE_RETRY") recovered++;
                     if (action == "QUEUE_CONTINUE" && (detail.Contains("recovery=proxy")
                         || detail.Contains("recovery=reset") || detail.Contains("recovery=confirmed"))) recovered++;
                     if (action == "PAUSE_COMPLETED") completed++;

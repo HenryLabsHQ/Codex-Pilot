@@ -210,6 +210,7 @@ namespace CodexRalphController
                 if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control)
                 {
                     e.Handled = true;
+                    if (ToolsOpen) return;
                     if (Modal)
                         CommitPreset();
                     else if (N<RadioButton>("ConfigTab").IsChecked == true)
@@ -217,7 +218,9 @@ namespace CodexRalphController
                 }
                 else if (e.Key == Key.Escape)
                 {
-                    if (Modal)
+                    if (ToolsOpen)
+                        CloseTools();
+                    else if (Modal)
                         EndPreset();
                     else if (OnSettings)
                         N<RadioButton>("ConfigTab").IsChecked = true;
@@ -239,6 +242,7 @@ namespace CodexRalphController
         void Expand(bool value)
         {
             large = value;
+            Show("ModeStrip", !large);
             Show("Parameters", !large);
             Show("ThreadHeader", !large);
             B("Expand").ToolTip = large ? Language.Pick("收起编辑区 (Esc)", "Collapse editor (Esc)") : Language.Pick("展开编辑区", "Expand editor");
@@ -299,7 +303,7 @@ namespace CodexRalphController
         {
             var q = E("Search").Text.Trim();
             bool checkedOnly = selectionOnly || N<RadioButton>("Checked").IsChecked == true;
-            return rows.Where(r => (!checkedOnly || Picked(r.id)) && (q.Length == 0 || r.name.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 || r.id.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
+            return rows.Where(r => MatchesGroup(r.id) && (!checkedOnly || Picked(r.id)) && (q.Length == 0 || r.name.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 || r.id.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
         }
 
         void UpdateBatchWake()
@@ -322,12 +326,14 @@ namespace CodexRalphController
             UpdateUsage();
             var panel = N<StackPanel>("ThreadStack");
             var items = Filtered(false);
-            Show("LoadOlder", ready && rows.Count >= listLimit && N<RadioButton>("All").IsChecked == true);
+            Show("LoadOlder", ready && string.IsNullOrEmpty(groupFilter) && rows.Count >= listLimit && N<RadioButton>("All").IsChecked == true);
             var selected = rows.Count(r => Picked(r.id));
             N<RadioButton>("Checked").Content = Language.Pick("已勾选  ", "Selected  ") + selected;
             UpdateBatchWake();
             Show("Empty", items.Count == 0 && B("LoadOlder").Visibility != Visibility.Visible);
             L("Empty").Text = readError ? Language.Pick("读取失败，请点刷新", "Read failed. Refresh to retry.") : rows.Count == 0 ? Language.Pick("暂无可用对话", "No threads yet") : E("Search").Text.Length > 0 ? Language.Pick("没有匹配的对话", "No matching threads") : Language.Pick("还没有勾选对话", "No threads selected");
+            if (groupFilter != null && !readError && items.Count == 0)
+                L("Empty").Text = T("此分组没有匹配的对话", "No matching threads in this group");
             if (scroll)
                 N<ScrollViewer>("Scroller").ScrollToTop();
             string signature = current + "|" + string.Join("|", items.Select(r => r.id + ":" + r.name + ":" + When(r) + ":" + StateText(r) + ":" + Picked(r.id) + ":" + drafts.ContainsKey(r.id)));
@@ -372,7 +378,7 @@ namespace CodexRalphController
                     Background = Brushes.Transparent,
                     Focusable = true,
                     Cursor = Cursors.Hand,
-                    ToolTip = row.name
+                    ToolTip = row.name + (GroupOf(id) == "" ? "" : "\n" + GroupOf(id))
                 };
                 labels.RowDefinitions.Add(new RowDefinition { Height = new GridLength(33) });
                 labels.RowDefinitions.Add(new RowDefinition());
@@ -422,7 +428,7 @@ namespace CodexRalphController
         {
             var row = rows.FirstOrDefault(x => x.id == current);
             L("ThreadTitle").Text = row == null ? Language.Pick("选择一个对话", "Select a thread") : row.name;
-            L("ThreadTitle").ToolTip = row == null ? null : row.name;
+            L("ThreadTitle").ToolTip = row == null ? null : row.name + (GroupOf(row.id) == "" ? "" : "\n" + GroupOf(row.id));
             L("ThreadMeta").Text = row == null ? Language.Pick("从左侧选择对话，或编辑全局默认指令", "Choose a thread or edit the default prompt") : StateText(row) + "    ·    " + When(row) + Language.Pick("    ·    已循环 ", "    ·    Turns  ") + row.loopCount + Language.Pick(" 次    ·    ", "    ·    ") + row.id.Substring(0, Math.Min(8, row.id.Length));
             B("CopyId").Visibility = row == null ? Visibility.Collapsed : Visibility.Visible;
             B("CopyId").ToolTip = row == null ? null : Language.Pick("复制对话 ID\n", "Copy thread ID\n") + row.id;
@@ -436,6 +442,7 @@ namespace CodexRalphController
         void Status()
         {
             Header();
+            RenderGuardTools();
             bool on = cfg.enabled;
             if (prefs != null && OnSettings) RenderUpdateAction();
             bool retry = stopFailed;
@@ -444,7 +451,7 @@ namespace CodexRalphController
             AutomationProperties.SetName(B("Guard"), L("GuardText").Text);
             N<System.Windows.Shapes.Path>("GuardShape").Data = Geometry.Parse(on || retry ? "M5 5 H19 V19 H5 Z" : "M6 4 L19 12 L6 20 Z");
             N<System.Windows.Shapes.Ellipse>("StatusDot").SetResourceReference(System.Windows.Shapes.Shape.FillProperty, on ? "Ink" : "Off");
-            B("Guard").IsEnabled = !starting && (!sending || on);
+            B("Guard").IsEnabled = !starting && ((!sending && !preflighting) || on);
             UpdateBatchWake();
             var ids = rows.Where(r => Picked(r.id)).Select(r => r.name).ToArray();
             B("Guard").ToolTip = on ? Language.Pick("停止后不会撤回已发送的任务", "Stopping leaves submitted tasks in place") : ids.Length == 0 ? Language.Pick("请先勾选对话", "Select a thread first") : Language.Pick("对全部 ", "Monitor all ") + ids.Length + Language.Pick(" 个已勾选对话开启守护\n", " selected threads\n") + string.Join("\n", ids.Take(8));

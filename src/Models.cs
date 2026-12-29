@@ -10,6 +10,7 @@ namespace CodexRalphController
 
     public class ThreadConfig
     {
+        public string group { get; set; }
         public string resumeErrorTurn { get; set; }
         public string confirmQuotaTurn { get; set; }
         public long confirmQuotaUntil { get; set; }
@@ -30,6 +31,8 @@ namespace CodexRalphController
             stallLimit = 3;
         }
         public bool autoComplete { get; set; }
+        public bool recoveryOnly { get; set; }
+        public List<string> groups { get; set; }
         public int stallLimit { get; set; }
         public int? cruiseSleepSeconds { get; set; }
         public bool enabled { get; set; }
@@ -48,6 +51,8 @@ namespace CodexRalphController
 
     public class ThreadRow
     {
+        public bool nativeQuota { get; set; }
+        public bool recoveryOnly { get; set; }
         public bool networkError { get; set; }
         public bool networkRecovery { get; set; }
         public int errorStatus { get; set; }

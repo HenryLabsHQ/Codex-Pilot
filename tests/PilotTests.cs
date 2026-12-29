@@ -121,6 +121,64 @@ internal static class PilotTests
         Console.WriteLine("PASS paused startup, language switches, draft retention, smart stop defaults and independent save");
     }
 
+    static void ModeAndGroups()
+    {
+        var c = new Controller(Home,false);
+        var w = c.Window;
+        c.SetRows(Sample());
+        Check(Control<RadioButton>(w,"ContinuousMode").IsChecked==true, "Legacy monitor mode changed");
+        Click(w,"RecoveryMode");
+        Check(Read().recoveryOnly && !Read().enabled && Read().mode=="hybrid","Recovery mode did not save independently");
+        Click(w,"EditGroups");
+        var name = Control<TextBox>(w,"GroupNameEdit");
+        name.Text = "  Release  ";
+        Click(w,"CreateGroup");
+        Click(w,"MovePicked");
+        var saved = Read();
+        Check(saved.groups.Count==1 && saved.threads[A].group=="Release" && saved.threads[C].group=="Release" &&
+            string.IsNullOrEmpty(saved.threads[B].group), "Group membership mismatch");
+        name.Text = "release";
+        Click(w,"CreateGroup");
+        Check(Read().groups.Count==1,"Case-only duplicate group allowed");
+        name.Text = "Testing";
+        Click(w,"RenameGroup");
+        Click(w,"CloseTools");
+        var filter = Control<ComboBox>(w,"GroupFilter");
+        filter.SelectedIndex = 1;
+        Check(Control<StackPanel>(w,"ThreadStack").Children.Count==1 && Read().threads[A].enabled &&
+            Read().threads[C].enabled,"Filtering changed the monitored set");
+        filter.SelectedIndex = 2;
+        Click(w,"Lang");
+        Check(filter.SelectedIndex==2 && Control<StackPanel>(w,"ThreadStack").Children.Count==2,
+            "Switching language reset the group");
+        Click(w,"Lang");
+        w.Close();
+        c = new Controller(Home,false);
+        w = c.Window;
+        c.SetRows(Sample());
+        Check(Control<RadioButton>(w,"RecoveryMode").IsChecked==true && Read().threads[C].group=="Testing" && !Read().enabled,
+              "Restart did not keep group, mode or paused state");
+        c.SelectThread(B);
+        Click(w,"EditGroups");
+        Control<TextBox>(w,"GroupNameEdit").Text="Second group";
+        Click(w,"CreateGroup");
+        Click(w,"MoveCurrent");
+        Click(w,"SelectGroup");
+        saved=Read();
+        Check(!saved.enabled && saved.threads[B].enabled && !saved.threads[A].enabled && !saved.threads[C].enabled,
+            "Select group changed the wrong selections");
+        Click(w,"EditGroups");
+        Click(w,"RemoveGroup");
+        Click(w,"CloseTools");
+        saved=Read();
+        Check(saved.groups.Count==1 && saved.threads[B].enabled && string.IsNullOrEmpty(saved.threads[B].group) &&
+            saved.threads[A].prompt==Prompt && saved.presets[0].prompt==Prompt && saved.presets.Count==2,
+            "Group removal damaged selection, templates or prompts");
+        Click(w,"ContinuousMode");
+        w.Close();
+        Console.WriteLine("PASS groups, filters, explicit selection, recovery mode and preserved prompts across restart");
+    }
+
     static void Metric(Window w, string id, string exact)
     {
         var box = Control<TextBlock>(w, id);
@@ -289,6 +347,7 @@ internal static class PilotTests
             LanguageAndDrafts();
             Usage();
             Pauses();
+            ModeAndGroups();
             return 0;
         }
         catch (Exception ex)

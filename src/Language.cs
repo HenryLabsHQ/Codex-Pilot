@@ -80,7 +80,7 @@ namespace CodexRalphController
             labels["Text041"] = Pick("0 字符", "0 characters");
             labels["Text042"] = Pick("展开或收起编辑区", "Expand or collapse the editor");
             labels["Text043"] = Pick("运行参数", "Controls");
-            labels["Text044"] = Pick("完成后自动停", "Stop on completion");
+            labels["Text044"] = Pick("完成后自动停", "Auto-stop");
             labels["Text045"] = Pick("按本地规则识别任务完成信号，适用于全部对话。变更立即生效。", "Detect completion locally across all threads. Takes effect immediately.");
             labels["Text046"] = Pick("指令中约定的结束标记", "End marker agreed in your prompt");
             labels["Text047"] = Pick("停止暗号", "Stop phrase");

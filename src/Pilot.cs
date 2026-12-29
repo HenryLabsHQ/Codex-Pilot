@@ -74,7 +74,10 @@ namespace CodexRalphController
         {
             if (Modal) return;
             Language.Set(!Language.English);
+            GroupMenu();
             B("Lang").Content = T("EN", "中文");
+            // Re-measure after switching languages in a compact window.
+            B("Apply").Content = new TextBlock { Text = (string)Window.FindResource("Text039") };
             // Only refresh interface labels. User prompts, selections and drafts stay intact.
             SetTheme(dark, false);
             HideGuardNotice();
@@ -115,7 +118,11 @@ namespace CodexRalphController
         static string PauseLabel(ThreadRow r)
         {
             if (r.status == "aborted") return T("已中断", "Interrupted");
-            if (WaitingForQuota(r))
+            if (r.pauseReason == "network_unconfirmed") return T("恢复未确认，请查看", "Resume unconfirmed");
+            if (r.pauseReason == "network_starting") return T("已点继续，等待运行", "Continue clicked · checking");
+            if (r.recoveryOnly && r.quotaLimited && !r.networkRecovery)
+                return T("额度暂停，原生恢复已关", "Usage limit · native recovery off");
+            if (WaitingForQuota(r) && !r.nativeQuota)
             {
                 if (r.proxyRecovered) return T("代理已恢复，准备重试", "Proxy active · retry pending");
                 long time = ResetAt(r);
@@ -126,28 +133,29 @@ namespace CodexRalphController
                 return T("额度重置 ", "Reset ") + LocalTime(time) + "  ·  " + Duration(time - Clock);
             }
             if (r.approvalRequired) return T("等待确认", "Approval needed");
-            if (r.status == "error" && r.networkError &&
-                (string.IsNullOrEmpty(r.pauseReason) || r.pauseReason.StartsWith("network_", StringComparison.Ordinal)))
+            if (((r.status == "error" && r.networkError) || r.nativeQuota) &&
+                (string.IsNullOrEmpty(r.pauseReason) || r.pauseReason == "quota" || r.pauseReason.StartsWith("network_", StringComparison.Ordinal)))
             {
                 string status = r.errorStatus > 0 ? " " + r.errorStatus : "";
                 if (r.queueUnknown) return T("队列不可读，等待检查", "Queue unavailable");
-                if (!r.networkRecovery) return T("连接中断，自动恢复已关", "Disconnected · recovery off") + status;
+                if (!r.networkRecovery && !r.nativeQuota) return T("连接中断，自动恢复已关", "Disconnected · recovery off") + status;
                 switch (r.pauseReason)
                 {
                     case "network_wait":
                         long left = r.pauseUntil - Clock;
-                        return T("网络暂停", "Disconnected") + status + " · " + (left > 0 ?
+                        return (r.nativeQuota ? T("额度恢复重试", "Quota retry") : T("网络暂停", "Disconnected") + status) + " · " + (left > 0 ?
                             Duration(left) + T(" 后继续", " until retry") : T("准备继续", "Resuming"));
+                    case "network_check":
+                        return T("等待网络复查 · ", "Next network check · ") + Duration(r.pauseUntil - Clock);
                     case "network_window": return T("请打开 Codex 窗口", "Open the Codex window");
                     case "network_busy": return T("等待输入结束或清空草稿", "Waiting for an empty composer");
                     case "network_title": return T("请展开侧栏并检查重名", "Check sidebar and duplicate names");
                     case "network_button": return T("等待原生「继续」按钮", "Waiting for Continue");
                     case "network_offline": return T("离线，等待网络", "Offline · waiting for network");
                     case "network_changed": return T("对话状态变化，稍后复查", "Rechecking thread state");
-                    case "network_starting": return T("已点继续，等待运行", "Continue clicked · checking");
-                    case "network_unconfirmed": return T("恢复未确认，请查看", "Resume unconfirmed");
                     case "network_limit": return T("连续 3 次失败，已暂停", "Paused after 3 retries");
-                    default: return T("网络暂停", "Disconnected") + status + T(" · 启动守护可恢复", " · start monitor to retry");
+                    default: return r.nativeQuota ? T("额度恢复，等待原生继续", "Quota cleared · waiting for Continue") :
+                        T("网络暂停", "Disconnected") + status + T(" · 启动守护可恢复", " · start monitor to retry");
                 }
             }
             switch (r.pauseReason)
@@ -167,12 +175,13 @@ namespace CodexRalphController
         {
             if (row == null || row.queued || row.queueUnknown || row.approvalRequired ||
                 row.status == "running" || row.status == "aborted") return false;
-            if (WaitingForQuota(row)) return row.pauseReason == "quota" && !row.proxyRecovered &&
+            if (WaitingForQuota(row) && !row.nativeQuota) return !row.recoveryOnly && row.pauseReason == "quota" && !row.proxyRecovered &&
                 (ResetAt(row) == 0 || ResetAt(row) > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            if (row.status == "error" && row.networkError)
-                return row.networkRecovery && !string.IsNullOrEmpty(row.lastTurnId) &&
+            if ((row.status == "error" && row.networkError) || row.nativeQuota)
+                return (row.nativeQuota || row.networkRecovery) && !string.IsNullOrEmpty(row.lastTurnId) &&
                     !string.IsNullOrEmpty(row.pauseReason) && row.pauseReason.StartsWith("network_", StringComparison.Ordinal)
                     && row.pauseReason != "network_starting";
+            if (row.recoveryOnly) return false;
             return row.pauseReason == "completed" || row.pauseReason == "needs_input" ||
                 row.pauseReason == "stalled" || row.pauseReason == "queue_failed";
         }
@@ -182,7 +191,7 @@ namespace CodexRalphController
             var row = rows.FirstOrDefault(x => x.id == current);
             if (!CanResume(row) || !ready || sending || !cfg.enabled || !Picked(current)) return;
             if (NeedsSave(new[] { current })) { Note(T("请先保存指令", "Save the prompt first.")); return; }
-            bool quota = WaitingForQuota(row);
+            bool quota = WaitingForQuota(row) && !row.nativeQuota;
             if (quota)
             {
                 string question = ResetAt(row) > 0 ?
@@ -200,7 +209,7 @@ namespace CodexRalphController
             if (Change(c => {
                 var target = c.threads[current];
                 target.resumeKey = Guid.NewGuid().ToString("N");
-                target.resumeErrorTurn = row.networkError ? row.lastTurnId : null;
+                target.resumeErrorTurn = row.networkError || row.nativeQuota ? row.lastTurnId : null;
                 target.confirmQuotaTurn = quota ? row.lastTurnId : null;
                 target.confirmQuotaUntil = quota ? ResetAt(row) : 0;
             }))
@@ -241,9 +250,9 @@ namespace CodexRalphController
             if (resume)
             {
                 Show("WakeOne", false);
-                B("ResumeThread").Content = r.networkError ? T("原地继续", "Continue") :
+                B("ResumeThread").Content = r.networkError || r.nativeQuota ? T("原地继续", "Continue") :
                     WaitingForQuota(r) ? T("重试一次", "Retry once") : T("恢复守护", "Resume");
-                B("ResumeThread").ToolTip = r.networkError ?
+                B("ResumeThread").ToolTip = r.networkError || r.nativeQuota ?
                     T("重新检查并点击 Codex 的「继续」，不会发送模板。", "Check again and use Continue without sending a prompt.") : null;
                 var key = cfg.threads[r.id].resumeKey;
                 B("ResumeThread").IsEnabled = ready && !sending && (string.IsNullOrEmpty(key) || r.resumeKey == key);
