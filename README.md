@@ -4,7 +4,7 @@
 
 **Watch several Codex threads. Resume interrupted work or keep unfinished tasks moving.**
 
-[![Download for Windows x64](https://img.shields.io/badge/Windows_x64-Download_beta-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.6/CodexPilot-Setup.exe)
+[![Download for Windows x64](https://img.shields.io/badge/Windows_x64-Download_beta-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.7/CodexPilot-Setup.exe)
 [![MIT license](https://img.shields.io/badge/License-MIT-606068?style=for-the-badge)](LICENSE)
 
 [简体中文](README.zh-CN.md) · [Release notes](https://github.com/HenryLabsHQ/Codex-Pilot/releases) · [Report a bug](https://github.com/HenryLabsHQ/Codex-Pilot/issues)
@@ -18,10 +18,22 @@ One thread is fixing a layout. Another is running tests. A third needs your appr
 ## Get started in three steps
 
 1. Install and sign in to Codex on 64-bit Windows 10 or 11. Pilot uses the default `%USERPROFILE%\.codex` profile. It needs a local `codex.exe` supporting `queue --thread --message --resume`. Check with `codex queue --help` if needed.
-2. [Download **CodexPilot-Setup.exe**](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.6/CodexPilot-Setup.exe) and double-click it. Setup checks Python 3.9+ with SQLite and Node.js 18+. It asks before using WinGet to install missing tools. This beta is unsigned. A SHA-256 checksum is attached to the release. Restart Codex and review the Stop hook in its Hooks settings. Setup leaves hook trust decisions to you. The desktop monitor can also detect idle threads through local records.
+2. [Download **CodexPilot-Setup.exe**](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.7/CodexPilot-Setup.exe) and double-click it. Setup checks Python 3.9+ with SQLite and Node.js 18+. It asks before using WinGet to install missing tools. This beta is unsigned. A SHA-256 checksum is attached to the release. Restart Codex and review the Stop hook in its Hooks settings. Setup leaves hook trust decisions to you. The desktop monitor can also detect idle threads through local records.
 3. Open **Codex Pilot** from the desktop. It starts paused. Select a low-risk test thread, save its prompt, set **Max turns** to 2 for a first run, then choose **Start**. You can minimize Pilot or keep it in the tray. Choose **Stop** to end monitoring. Already submitted work remains in Codex.
 
-## Beta 6 · Choose when Pilot steps in
+## Beta 7 · Did that thread actually start?
+
+**Queued** means Codex accepted a message. **Running** means a new turn appeared in the local activity record. You can follow both steps in Activity.
+
+| What you see | What happens next |
+| --- | --- |
+| Queued · awaiting start | In Continuous mode, Pilot requests a resume with the original submission. After 12 seconds it can open the matching sidebar entry once to let Codex pick up that item. It never sends a second copy. |
+| Still queued · open thread | Check the original queue in Codex. A hidden window, draft, duplicate title, edited message or multiple pending messages can prevent a safe handoff. |
+| Interrupted · queue paused | Select the monitored thread and choose **Resume queue**. Confirm once to resume the existing item. If there is no queue, **Resume once** uses the native Continue control. Starting the monitor alone leaves interruptions paused. |
+
+Keep one Codex window visible with the sidebar expanded. You can turn off automatic switching under **Settings → Resume with native Continue**. Opening a chat can start work and use quota.
+
+## Choose when Pilot steps in
 
 | Mode | What Pilot does after you choose Start |
 | --- | --- |
@@ -42,11 +54,11 @@ After consecutive failures without progress, Pilot waits at least 5, 30 and 120 
 
 Pilot checks file changes between full scans. In a 61-second idle test with three simulated threads, the background monitor launched the inventory helper 3 times, down from 21 in Beta 5. Both versions detected the next change in under 3 seconds in that test. Results vary with thread activity.
 
-**Already on Beta 3, 4 or 5?** Open **Settings → Check for updates**.
+**Already on Beta 3–6?** Open **Settings → Check for updates**.
 
 ## Updating Pilot
 
-**Coming from Beta 1 or Beta 2?** Stop monitoring, close Pilot and run the [Windows installer](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.6/CodexPilot-Setup.exe) once. Your prompts, presets, selected threads and pause history stay in place. Earlier builds have no built-in update checker.
+**Coming from Beta 1 or Beta 2?** Stop monitoring, close Pilot and run the [Windows installer](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.7/CodexPilot-Setup.exe) once. Your prompts, presets, selected threads and pause history stay in place. Earlier builds have no built-in update checker.
 
 Open **Settings** using the gear at the bottom of the sidebar. While Pilot is open, it checks the public GitHub releases once every 24 hours, including beta versions. You can check manually, switch off automatic checks, or snooze a release for a day. The sidebar shows a short preview without interrupting a running thread.
 

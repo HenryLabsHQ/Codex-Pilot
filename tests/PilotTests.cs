@@ -292,7 +292,29 @@ internal static class PilotTests
         a.quotaLimited = false;
         a.pauseReason = "interrupted";
         c.SetRows(rows);
-        Check(meta.Text.Contains("已中断") && retry.Visibility != Visibility.Visible, "Interrupted thread offered automatic retry.");
+        Check(meta.Text.Contains("已中断") && !wake.IsEnabled, "Interrupted thread offered a send.");
+        a.lastTurnId = "aborted-1";
+        c.SetRows(rows);
+        Check(retry.Visibility == Visibility.Visible && retry.Content.ToString() == "继续一次",
+            "Explicit one-shot resume missing.");
+        a.queued = true; a.queueCount = 1; a.queueKey = "single";
+        c.SetRows(rows);
+        Check(meta.Text.Contains("队列暂停") && retry.Content.ToString() == "恢复原队列" && !wake.IsEnabled,
+            "Paused queue was confused with a new send.");
+        a.queueCount = 2;
+        c.SetRows(rows);
+        Check(retry.Visibility != Visibility.Visible && !wake.IsEnabled, "Ambiguous queue offered a resume.");
+        a.status = "idle"; a.queueCount = 1; a.pauseReason = ""; a.queueOwned = true;
+        a.queueSince = DateTimeOffset.UtcNow.AddMinutes(-2).ToUnixTimeMilliseconds();
+        c.SetRows(rows);
+        Check(meta.Text.Contains("排队未启动") && !wake.IsEnabled, "Stalled queue is hidden.");
+        a.status = "running";
+        c.SetRows(rows);
+        Check(meta.Text.Contains("运行中") && meta.Text.Contains("排队"), "Running thread masked by queue.");
+        Check(NativeContinue.IsQueueContinue("继续","no-drag") &&
+            !NativeContinue.IsQueueContinue("继续","size-token-button-composer") &&
+            !NativeContinue.IsQueueContinue("Send","no-drag"), "Queue button selector accepted the composer.");
+        a.queued = a.queueOwned = false; a.queueCount = 0; a.queueKey = ""; a.queueSince = 0;
         a.status = "idle";
         a.pauseReason = "needs_input";
         a.approvalRequired = true;

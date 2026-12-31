@@ -20,6 +20,7 @@
 !/tests/test_hooks.py
 !/tests/test_usage.py
 !/tests/PilotTests.cs
+!/tests/NativeWindowTests.cs
 !/tests/UpdateTests.cs
 !/package.ps1
 !/installer/

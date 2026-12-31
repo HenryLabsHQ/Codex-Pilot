@@ -251,17 +251,32 @@ namespace CodexRalphController
 
         static string StateText(ThreadRow row)
         {
-            if (row.queued)
-                return Language.Pick("已排队", "Queued");
             if (row.approvalRequired) return T("等待确认", "Approval needed");
             if (row.status == "running")
             {
                 if (Sleeping(row)) return T("休眠至 ", "Sleeping until ") + LocalTime(row.sleepUntil);
+                if (row.queued) return T("运行中 · 有排队消息", "Running · message queued");
                 if (Stale(row)) return T("疑似卡住 · ", "Check thread · ") +
                     ((Clock - Math.Max(row.lastActivityAt, row.sleepUntil)) / 60000) + T(" 分钟无活动", " min inactive");
                 return Language.Pick("运行中", "Running");
             }
             if (!string.IsNullOrEmpty(PauseLabel(row))) return PauseLabel(row);
+            if (row.queueUnknown) return T("队列不可读，已暂缓", "Queue unavailable");
+            if (row.queued && row.status != "error")
+            {
+                if (row.queueCount > 1) return T("多条消息待处理 · 查看队列", "Multiple messages · check queue");
+                switch (row.queueWakeState)
+                {
+                    case "busy": return T("已排队 · 等待输入结束", "Queued · waiting for idle");
+                    case "window": return T("已排队 · 请打开 Codex", "Queued · open Codex");
+                    case "title": return T("已排队 · 检查侧栏和重名", "Queued · check sidebar");
+                    case "offline": return T("已排队 · 等待联网", "Queued · offline");
+                    case "uncertain": return T("启动未确认 · 查看队列", "Unconfirmed · check queue");
+                }
+                if (QueueDelayed(row)) return T("排队未启动 · 请打开对话", "Still queued · open thread");
+                return T("已排队 · 等待启动", "Queued · awaiting start");
+            }
+            if (row.queueUnconfirmed) return T("启动未确认 · 查看 Codex", "Start unconfirmed · check Codex");
             switch (row.status)
             {
                 case "idle":
@@ -309,7 +324,7 @@ namespace CodexRalphController
         void UpdateBatchWake()
         {
             var selected = Filtered(true);
-            int idle = selected.Count(r => r.status == "idle" && !r.queued && !r.queueUnknown &&
+            int idle = selected.Count(r => r.status == "idle" && !r.queued && !r.queueUnknown && !r.queueUnconfirmed &&
                 !r.approvalRequired && !WaitingForQuota(r) && string.IsNullOrEmpty(r.pauseReason));
             var wake = B("WakeChecked");
             wake.IsEnabled = ready && !sending && !starting && !cfg.enabled && idle > 0;
@@ -432,7 +447,7 @@ namespace CodexRalphController
             L("ThreadMeta").Text = row == null ? Language.Pick("从左侧选择对话，或编辑全局默认指令", "Choose a thread or edit the default prompt") : StateText(row) + "    ·    " + When(row) + Language.Pick("    ·    已循环 ", "    ·    Turns  ") + row.loopCount + Language.Pick(" 次    ·    ", "    ·    ") + row.id.Substring(0, Math.Min(8, row.id.Length));
             B("CopyId").Visibility = row == null ? Visibility.Collapsed : Visibility.Visible;
             B("CopyId").ToolTip = row == null ? null : Language.Pick("复制对话 ID\n", "Copy thread ID\n") + row.id;
-            B("WakeOne").IsEnabled = ready && !sending && !starting && row != null && !row.queued && row.status != "running" && !row.queueUnknown;
+            B("WakeOne").IsEnabled = ready && !sending && !starting && row != null && !row.queued && row.status == "idle" && !row.queueUnknown && !row.queueUnconfirmed;
             B("WakeOne").ToolTip = row != null && row.status == "running" ? Language.Pick("对话正在运行", "Thread is running") : row != null && row.queued ? Language.Pick("对话已在队列中", "Thread is already queued") : Language.Pick("向当前对话发送一次已保存的指令", "Send the saved prompt to this thread once");
             UpdateThreadInfo(row);
             N<CheckBox>("UseDefault").IsEnabled = row != null;

@@ -3,7 +3,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
   atomicJSON, delay, dispatch, hooks, locked, log, pidFile, readConfig,
-  readPid, readState, reserve, observe, processAlive, recoverNetwork, observeNetworkResult,
+  readPid, readState, reserve, observe, processAlive, recoverNetwork, observeNetworkResult, observeQueue, wakeQueued,
 } from "./ralph-queue-relay.mjs";
 
 const helper = path.join(hooks, "ralph-helper.py");
@@ -135,6 +135,28 @@ function tick() {
     const row = byId.get(id);
     const turn = row?.lastTurnId;
     const s = state.sessions[id] || {};
+    const nowMs = Date.now();
+    const receipt = s.queueTicket;
+    if (row?.queueLegacy || s.queuePending?.expires <= nowMs ||
+        (s.queueWake && s.queueWake.turn !== turn) || (receipt && (receipt.turn !== turn ||
+        (!receipt.key && row?.queueOwned) || (!receipt.warned && nowMs - receipt.acceptedAt >= 45000))))
+      observeQueue(id, row, run);
+    if (row && (row.queued || row.status === "aborted")) {
+      idle.delete(id);
+      const visit = row.queueOwned && !cfg.recoveryOnly && row.networkRecovery && nowMs - row.queueSince >= 12000 &&
+        (s.queueWake?.key !== row.queueKey || (!s.queueWake.done && s.queueWake.nextAt <= nowMs));
+      const request = row.status === "aborted" && cfg.threads[id].resumeInterruptedTurn === turn &&
+        cfg.threads[id].resumeKey !== s.resumeKey && cfg.threads[id].resumeUntil > nowMs;
+      if ((visit || request) &&
+          wakeQueued(id, row, run, nativeContinue)) {
+        cached = null;
+        break;
+      }
+      // Keep the existing interruption visible. An enqueued final allowed
+      // round must not be masked by the max-loops stop for the following one.
+      if (row.status === "aborted" || row.approvalRequired || row.stopPhraseHit) observe(id, row, run);
+      continue;
+    }
     if (s.networkClicked && s.networkClicked !== turn) observeNetworkResult(id, row, run);
     if (row?.quotaLimited && s.networkClicked === turn && !row.nativeQuota) {
       // Never let a mode switch or expired proxy evidence turn an ambiguous

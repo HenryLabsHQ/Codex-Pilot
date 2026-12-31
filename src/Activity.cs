@@ -41,12 +41,20 @@ namespace CodexRalphController
                 case "QUOTA_NATIVE_RESUMED": return T("额度暂停后已恢复运行", "Resumed after a usage limit");
                 case "NETWORK_FAILED_AGAIN": return T("恢复后再次中断", "Connection failed again");
                 case "NETWORK_CHANGED": return T("对话状态已变化", "Conversation changed");
+                case "QUEUE_STARTED": return T("已确认新一轮运行", "New turn confirmed");
+                case "QUEUE_CHANGED": return T("排队后状态已变化，请查看对话", "Thread changed after queueing");
+                case "QUEUE_VISITED": return T("已打开对话，等待原队列启动", "Opened thread · checking queue");
+                case "QUEUE_WAITING": return T("排队未启动，未重复发送", "Still queued · no duplicate sent");
+                case "QUEUE_BLOCKED": return T("未能唤醒，请查看对话状态", "Wake blocked · check thread status");
+                case "QUEUE_UNCONFIRMED": return T("启动未确认，未重复发送", "Start unconfirmed · no resend");
+                case "INTERRUPT_REQUESTED": return T("已按确认继续一次，等待运行", "One-time resume requested");
+                case "INTERRUPT_RESUMED": return T("已确认中断的对话恢复运行", "Interrupted thread resumed");
                 case "QUEUE_CONTINUE":
                     if (detail.Contains("recovery=proxy")) return T("代理恢复，已提交一次续跑", "Proxy available · retry queued");
                     if (detail.Contains("recovery=confirmed")) return T("手动确认额度，已重试", "User confirmed availability · retry queued");
                     if (detail.Contains("recovery=reset")) return T("已到重置时间，已重试", "Reset due · retry queued");
-                    if (detail.Contains("recovery=manual")) return T("已手动恢复", "Manual retry queued");
-                    return T("已提交续跑指令", "Follow-up queued");
+                    if (detail.Contains("recovery=manual")) return T("手动重试已排队", "Manual retry queued");
+                    return T("续跑已排队，等待启动", "Follow-up queued · awaiting start");
                 case "BLOCK_CONTINUE": return T("已通过 Stop 钩子续跑", "Continued via Stop hook");
                 case "PAUSE_COMPLETED": return T("检测到任务完成，已暂停", "Marked complete · paused");
                 case "PAUSE_QUOTA": return T("达到使用上限，等待恢复", "Usage limit · waiting");
@@ -106,7 +114,7 @@ namespace CodexRalphController
                 lines.Add(rawLog ? line.TrimEnd() : when.ToString("MM-dd HH:mm:ss") + "    " +
                     name + "   ·   " + Describe(action, detail));
             }
-            L("RunsLabel").Text = T("续跑次数", "Follow-ups");
+            L("RunsLabel").Text = T("续跑提交", "Submitted");
             L("RunsMetric").Text = sends.ToString("N0");
             L("RecoveredLabel").Text = T("限额重试", "Quota retries");
             L("RecoveredMetric").Text = recovered.ToString("N0");

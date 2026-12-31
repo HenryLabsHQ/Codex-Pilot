@@ -235,6 +235,124 @@ export function tail(id) {
   } catch { return null; }
 }
 
+// Queue acceptance is not proof of execution. Observe activity independently
+// of the send counter, including when the CLI succeeds with a resume warning.
+export function observeQueue(id, row, run) {
+  if (!row?.lastTurnId || row.status === "unknown" || row.queueUnknown) return;
+  update(id, s => {
+    const cfg = readConfig();
+    if (!enabled(cfg, id, run)) return;
+    const receipt = s.queueTicket;
+    let changed = false;
+    if (!receipt && row.queueLegacy && row.queueOwned && row.queueKey && !cfg.recoveryOnly &&
+        row.networkRecovery && s.lastTurnId === row.lastTurnId && s.lastStopAt === row.lastStopAt) {
+      const t = cfg.threads[id];
+      const prompt = (!t.useDefaultPrompt && String(t.prompt || "").trim()) || String(cfg.defaultPrompt || "").trim();
+      if (prompt) {
+        s.queueTicket = {turn:row.lastTurnId, sentAt:row.queueSince, acceptedAt:s.lastStopAt,
+          key:row.queueKey, digest:digest(prompt)};
+        changed = true;
+      }
+    }
+    if (s.queuePending && s.queuePending.expires <= Date.now()) {
+      // The UI helper could have been interrupted just after invoking a control.
+      delete s.queuePending;
+      if (s.queueWake?.status === "checking") s.queueWake.status = "uncertain";
+      changed = true;
+    }
+    if (s.queueWake && s.queueWake.turn !== row.lastTurnId) {
+      if (s.queueWake.manual && ["running","idle"].includes(row.status)) log("INTERRUPT_RESUMED", id);
+      delete s.queueWake;
+      changed = true;
+    }
+    if (receipt && receipt.turn !== row.lastTurnId) {
+      log(!row.queued && ["running","idle"].includes(row.status) ? "QUEUE_STARTED" : "QUEUE_CHANGED", id);
+      delete s.queueTicket;
+      changed = true;
+    } else if (receipt) {
+      if (row.queueOwned && row.queueKey && !receipt.key) {
+        receipt.key = row.queueKey;
+        changed = true;
+      }
+      if (!receipt.warned && Date.now() - receipt.acceptedAt >= 45000) {
+        receipt.warned = true;
+        log(row.queued ? "QUEUE_WAITING" : "QUEUE_UNCONFIRMED", id);
+        changed = true;
+      }
+    }
+    if (changed) return null;
+  });
+}
+
+function queueAction(row, s, cfg, id, run, now) {
+  if (!row?.lastTurnId || row.id !== id || row.queueUnknown || row.approvalRequired ||
+      row.stopPhraseHit || row.quotaLimited || !enabled(cfg, id, run) ||
+      s.pending?.sending || s.nativePending?.expires > now || s.queuePending?.expires > now) return "";
+  const t = cfg.threads[id];
+  if (row.status === "aborted" && row.lastEventType === "turn_aborted" &&
+      s.pauseReason === "interrupted" && s.pauseTurn === row.lastTurnId &&
+      t.resumeKey && t.resumeKey !== s.resumeKey && t.resumeInterruptedTurn === row.lastTurnId &&
+      t.resumeRun === run && Number.isSafeInteger(t.resumeUntil) && t.resumeUntil > now &&
+      t.resumeUntil <= now + 60000 && t.resumeQueueKey === row.queueKey && !limited(s, t)) {
+    if (!row.queued && !row.queueKey) return "resumeTurn";
+    if (row.queueCount === 1 && row.queueKey && row.queued) return "resumeQueue";
+  }
+  const ticket = s.queueTicket;
+  if (row.status !== "idle" || row.lastEventType !== "task_complete" || !row.queued ||
+      !row.queueOwned || !row.queueKey || row.queueCount !== 1 || !row.networkRecovery ||
+      cfg.recoveryOnly || s.pauseReason || !ticket || ticket.turn !== row.lastTurnId ||
+      ticket.key !== row.queueKey || now - row.queueSince < 12000 || now - row.queueSince >= 21600000)
+    return "";
+  const prev = s.queueWake;
+  if (prev?.key === row.queueKey && (prev.done || prev.nextAt > now)) return "";
+  return "visit";
+}
+
+// The automatic path may only visit a previously submitted, unchanged item.
+// Using a Continue button requires a separate, single-use user decision.
+export function wakeQueued(id, row, run, execute) {
+  const ticket = update(id, s => {
+    const cfg = readConfig(), now = Date.now();
+    const action = queueAction(row, s, cfg, id, run, now);
+    if (!action) return;
+    const key = cfg.threads[id].resumeKey || "", manual = action !== "visit";
+    if (manual) s.resumeKey = key; // Consume before accessing the desktop, even on timeout.
+    const attempts = s.queueWake?.key === row.queueKey ? s.queueWake.attempts || 0 : 0;
+    s.queueWake = { turn:row.lastTurnId, key:row.queueKey, manual, attempts:attempts+1,
+      done:true, status:"checking", at:now };
+    s.queuePending = { token:randomUUID(), action, turn:row.lastTurnId, stamp:row.lastEventTime,
+      run, key, queueKey:row.queueKey, expires:now+30000, pid:process.pid };
+    return s.queuePending;
+  });
+  if (!ticket) return false;
+  let result = 14;
+  const fresh = tail(id);
+  if (fresh && fresh.status === row.status && fresh.lastTurnId === ticket.turn &&
+      fresh.lastEventTime === ticket.stamp && fresh.queueKey === ticket.queueKey &&
+      fresh.queued === row.queued && !fresh.queueUnknown && !fresh.approvalRequired &&
+      !fresh.stopPhraseHit && !fresh.quotaLimited && enabled(readConfig(), id, run) &&
+      (ticket.action !== "visit" || (fresh.queueOwned && fresh.networkRecovery && !fresh.recoveryOnly))) {
+    try { result = execute(ticket.token); } catch { result = -1; }
+  }
+  update(id, s => {
+    if (s.queuePending?.token !== ticket.token) return;
+    delete s.queuePending;
+    const wake = s.queueWake;
+    if (!wake || wake.turn !== ticket.turn || wake.key !== ticket.queueKey) return null;
+    const beforeClick = {10:"window",11:"busy",12:"title",13:"button",14:"changed",15:"offline"}[result];
+    wake.status = beforeClick || (result === 0 ? "waiting" : "uncertain");
+    if (beforeClick && !wake.manual) {
+      wake.done = false;
+      wake.nextAt = Date.now() + (wake.attempts > 3 ? 120000 : result === 11 ? 15000 : 45000);
+    }
+    if (wake.manual || !beforeClick || wake.attempts === 1)
+      log(beforeClick ? "QUEUE_BLOCKED" : result !== 0 ? "QUEUE_UNCONFIRMED" :
+        wake.manual ? "INTERRUPT_REQUESTED" : "QUEUE_VISITED", id, "code=" + result);
+    return null;
+  });
+  return true;
+}
+
 // A failed turn has its own Continue button in Codex. Never enqueue text for it.
 // Use a one-use permit bound to the daemon, guard run, thread and exact terminal event.
 function probeRoute(id) {
@@ -543,7 +661,7 @@ function resolveExe(cfg) {
   return "codex.exe";
 }
 
-function success(s, p) {
+function success(s, p, receipt) {
   clearPause(s);
   // An immediately rejected retry can have a new Codex turn ID. Never
   // repeatedly retry it based on the very same proxy traffic.
@@ -558,6 +676,9 @@ function success(s, p) {
   }
   s.count = Number(s.count || 0) + 1;
   s.lastStopAt = Date.now();
+  if (receipt) s.queueTicket = { ...receipt, turn:p.turn, acceptedAt:s.lastStopAt };
+  else delete s.queueTicket;
+  delete s.queueWake;
   s.lastTurnId = p.turn;
   s.event = p.event;
   s.fastStreak = p.streak;
@@ -612,7 +733,7 @@ export function dispatch(id, token, kind) {
     if (!prompt) return setPause(s, id, "queue_failed", p.turn, p.resumeKey);
     if (kind === "inline") success(s, p);
     else { p.sending = true; p.expires = Date.now() + 90000; }
-    return { prompt, cfg, runId: p.runId, resume: kind === "relay" || p.recover || p.manual,
+    return { prompt, cfg, runId: p.runId,
       proxy: gate.proxy, confirmed: gate.manual && gate.recover, reset: gate.recover, manual: gate.manual };
   });
   if (!job) return null;
@@ -624,16 +745,17 @@ export function dispatch(id, token, kind) {
   const args = ["queue", "--thread", id];
   if (job.prompt.startsWith("-")) args.push("--message=" + job.prompt);
   else args.push("--message", job.prompt);
-  if (job.resume) args.push("--resume");
+  args.push("--resume");
   const live = readConfig();
   if (!enabled(live, id, job.runId) || live.recoveryOnly === true) { cancel(id, token); return null; }
+  const sentAt = Date.now();
   const res = spawnSync(exe, args, { windowsHide: true, timeout: 60000, encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1024 * 1024 });
   const ok = res.status === 0 && !res.error;
   update(id, s => {
     const p = s.pending;
     if (!p || p.token !== token) return;
-    if (ok) success(s, p);
+    if (ok) success(s, p, { sentAt, digest:digest(job.prompt) });
     else {
       delete s.pending;
       const until = cliQuota(res.stderr, res.stdout);

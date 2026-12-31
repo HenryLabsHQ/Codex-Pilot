@@ -117,7 +117,18 @@ namespace CodexRalphController
 
         static string PauseLabel(ThreadRow r)
         {
-            if (r.status == "aborted") return T("已中断", "Interrupted");
+            if (r.status == "aborted")
+            {
+                if (r.queueUnknown) return T("已中断 · 队列不可读", "Interrupted · queue unavailable");
+                if (r.queueWakeState == "checking") return T("正在核对中断的对话", "Checking interruption");
+                if (r.queueWakeState == "waiting" || r.queueWakeState == "uncertain")
+                    return T("已请求继续 · 请查看 Codex", "Resume requested · check Codex");
+                if (!string.IsNullOrEmpty(r.queueWakeState))
+                    return T("仍已中断 · 请在 Codex 继续", "Still interrupted · check Codex");
+                if (r.queued && (r.queueCount != 1 || string.IsNullOrEmpty(r.queueKey)))
+                    return T("已中断 · 请在 Codex 查看队列", "Interrupted · review queue in Codex");
+                return r.queued ? T("已中断 · 队列暂停", "Interrupted · queue paused") : T("已中断", "Interrupted");
+            }
             if (r.pauseReason == "network_unconfirmed") return T("恢复未确认，请查看", "Resume unconfirmed");
             if (r.pauseReason == "network_starting") return T("已点继续，等待运行", "Continue clicked · checking");
             if (r.recoveryOnly && r.quotaLimited && !r.networkRecovery)
@@ -173,8 +184,13 @@ namespace CodexRalphController
 
         static bool CanResume(ThreadRow row)
         {
-            if (row == null || row.queued || row.queueUnknown || row.approvalRequired ||
-                row.status == "running" || row.status == "aborted") return false;
+            if (row == null || row.queueUnknown || row.approvalRequired || row.status == "running") return false;
+            if (row.status == "aborted")
+                return row.pauseReason == "interrupted" && !string.IsNullOrEmpty(row.lastTurnId) &&
+                    !row.stopPhraseHit && !row.quotaLimited && row.queueWakeState != "checking" &&
+                    row.queueWakeState != "waiting" && row.queueWakeState != "uncertain" &&
+                    (!row.queued || (row.queueCount == 1 && !string.IsNullOrEmpty(row.queueKey)));
+            if (row.queued) return false;
             if (WaitingForQuota(row) && !row.nativeQuota) return !row.recoveryOnly && row.pauseReason == "quota" && !row.proxyRecovered &&
                 (ResetAt(row) == 0 || ResetAt(row) > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             if ((row.status == "error" && row.networkError) || row.nativeQuota)
@@ -191,6 +207,25 @@ namespace CodexRalphController
             var row = rows.FirstOrDefault(x => x.id == current);
             if (!CanResume(row) || !ready || sending || !cfg.enabled || !Picked(current)) return;
             if (NeedsSave(new[] { current })) { Note(T("请先保存指令", "Save the prompt first.")); return; }
+            bool interrupted = row.status == "aborted";
+            string run = cfg.runId;
+            if (interrupted)
+            {
+                var choice = cfg.threads[current];
+                if (choice.maxLoops > 0 && row.loopCount >= choice.maxLoops)
+                { Note(T("已达轮数上限", "Turn limit reached.")); return; }
+                var text = row.queued ?
+                    T("只恢复这个对话里已暂停的一条排队消息吗？不会再发一条指令。", "Resume the one paused message in this thread? No new prompt will be sent.") :
+                    T("只对这个已中断的对话点一次 Codex 的「继续」吗？不会发送模板。", "Click Continue once for this interrupted thread? No template will be sent.");
+                if (MessageBox.Show(Window, row.name + "\n\n" + text + "\n" +
+                    T("恢复后会继续执行任务，可能消耗额度。", "Resuming can use your quota."),
+                    T("仅恢复一次", "Resume once"), MessageBoxButton.YesNo, MessageBoxImage.Question,
+                    MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                var latest = rows.FirstOrDefault(x => x.id == current);
+                if (!CanResume(latest) || latest.id != row.id || latest.status != "aborted" ||
+                    latest.lastTurnId != row.lastTurnId || latest.queued != row.queued || latest.queueKey != row.queueKey ||
+                    cfg.runId != run || !cfg.enabled || !Picked(current) || !ready || sending || closing) return;
+            }
             bool quota = WaitingForQuota(row) && !row.nativeQuota;
             if (quota)
             {
@@ -209,6 +244,10 @@ namespace CodexRalphController
             if (Change(c => {
                 var target = c.threads[current];
                 target.resumeKey = Guid.NewGuid().ToString("N");
+                target.resumeInterruptedTurn = interrupted ? row.lastTurnId : null;
+                target.resumeQueueKey = interrupted ? row.queueKey ?? "" : null;
+                target.resumeRun = interrupted ? run : null;
+                target.resumeUntil = interrupted ? Clock + 45000 : 0;
                 target.resumeErrorTurn = row.networkError || row.nativeQuota ? row.lastTurnId : null;
                 target.confirmQuotaTurn = quota ? row.lastTurnId : null;
                 target.confirmQuotaUntil = quota ? ResetAt(row) : 0;
@@ -250,19 +289,26 @@ namespace CodexRalphController
             if (resume)
             {
                 Show("WakeOne", false);
-                B("ResumeThread").Content = r.networkError || r.nativeQuota ? T("原地继续", "Continue") :
+                B("ResumeThread").Content = r.status == "aborted" ?
+                    (r.queued ? T("恢复原队列", "Resume queue") : T("继续一次", "Resume once")) :
+                    r.networkError || r.nativeQuota ? T("原地继续", "Continue") :
                     WaitingForQuota(r) ? T("重试一次", "Retry once") : T("恢复守护", "Resume");
-                B("ResumeThread").ToolTip = r.networkError || r.nativeQuota ?
+                B("ResumeThread").ToolTip = r.status == "aborted" ?
+                    T("只在你确认后恢复当前对话一次，不会重复发送指令。", "Resume this thread once after confirmation, without resending.") :
+                    r.networkError || r.nativeQuota ?
                     T("重新检查并点击 Codex 的「继续」，不会发送模板。", "Check again and use Continue without sending a prompt.") : null;
                 var key = cfg.threads[r.id].resumeKey;
-                B("ResumeThread").IsEnabled = ready && !sending && (string.IsNullOrEmpty(key) || r.resumeKey == key);
+                B("ResumeThread").IsEnabled = ready && !sending && (string.IsNullOrEmpty(key) || r.resumeKey == key ||
+                    (r.status == "aborted" && cfg.threads[r.id].resumeUntil <= Clock));
             }
             bool limit = WaitingForQuota(r);
             if (r.status == "error") Show("WakeOne", false);
-            if (limit || r.status == "error" || r.approvalRequired || (cfg.enabled && Picked(r.id)))
+            if (limit || r.status == "error" || r.status == "aborted" || r.approvalRequired || (cfg.enabled && Picked(r.id)))
             {
                 B("WakeOne").IsEnabled = false;
-                B("WakeOne").ToolTip = cfg.enabled && Picked(r.id) && string.IsNullOrEmpty(PauseLabel(r))
+                B("WakeOne").ToolTip = r.status == "aborted" ?
+                    T("勾选并启动守护后，可单独确认继续一次。", "Select and monitor this thread to confirm a one-time resume.") :
+                    cfg.enabled && Picked(r.id) && string.IsNullOrEmpty(PauseLabel(r))
                     ? T("已由守护接管，避免重复发送", "Already monitored. Stop monitoring before a manual wake.")
                     : StateText(r);
             }

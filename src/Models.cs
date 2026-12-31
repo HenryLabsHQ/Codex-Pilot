@@ -12,6 +12,10 @@ namespace CodexRalphController
     {
         public string group { get; set; }
         public string resumeErrorTurn { get; set; }
+        public string resumeInterruptedTurn { get; set; }
+        public string resumeQueueKey { get; set; }
+        public string resumeRun { get; set; }
+        public long resumeUntil { get; set; }
         public string confirmQuotaTurn { get; set; }
         public long confirmQuotaUntil { get; set; }
         public string resumeKey { get; set; }
@@ -85,6 +89,13 @@ namespace CodexRalphController
         public bool enabled { get; set; }
         public bool queueUnknown { get; set; }
         public bool queued { get; set; }
+        public bool queueOwned { get; set; }
+        public bool queueUnconfirmed { get; set; }
+        public int queueCount { get; set; }
+        public long queueSince { get; set; }
+        public string queueKey { get; set; }
+        public string queueWakeState { get; set; }
+        public bool stopPhraseHit { get; set; }
         public string status { get; set; }
         public string lastTurnId { get; set; }
         public string lastEventTime { get; set; }

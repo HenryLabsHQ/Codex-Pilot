@@ -217,8 +217,15 @@ namespace CodexRalphController
                 foreach (var item in sessions)
                 {
                     var s = item.Value as Dictionary<string, object>;
-                    if (Picked(item.Key) && s != null && ((s.ContainsKey("pending") && s["pending"] != null)
-                        || (s.ContainsKey("nativePending") && s["nativePending"] != null))) return true;
+                    if (!Picked(item.Key) || s == null) continue;
+                    foreach (string name in new[] {"pending", "nativePending", "queuePending"})
+                    {
+                        object value, expires;
+                        if (!s.TryGetValue(name, out value) || value == null) continue;
+                        var itemState = value as Dictionary<string, object>;
+                        if (itemState == null || !itemState.TryGetValue("expires", out expires) ||
+                            Convert.ToInt64(expires) > Clock) return true;
+                    }
                 }
                 return false;
             }

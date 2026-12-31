@@ -858,12 +858,218 @@ class Hooks(unittest.TestCase):
         self.assertEqual(self.state(),{})
         self.assertEqual(self.calls(),[])
 
+    def queued_item(self, text="abc", age=18000):
+        now = int(time.time()*1000) - age
+        payload = dict(UserInput=dict(content=[dict(type="text", text=text, text_elements=[])], client_id="local-id"))
+        with contextlib.closing(sqlite3.connect(self.home/"queue_1.sqlite")) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS queued_items(thread_id TEXT,id TEXT,payload_json TEXT,"
+                       "created_at_ms INTEGER,updated_at_ms INTEGER)")
+            db.execute("INSERT INTO queued_items VALUES('A','original',?,?,?)", (json.dumps(payload),now,now))
+            db.commit()
+        return now
+
+    def submit_queue(self, age=18000):
+        self.trace([dict(type="task_complete", turn_id="t1", last_agent_message="work")])
+        (self.root/"queue").write_text((self.root/"queue").read_text().replace("sys.exit(",
+            "print('warning: queued but resume failed',file=sys.stderr)\nsys.exit("))
+        self.dispatch_now()
+        self.assertEqual(self.calls(), [["--thread","A","--message","abc","--resume"]])
+        s=self.state()
+        self.assertNotIn("abc",s["queueTicket"].values())
+        at=self.queued_item(age=age)
+        s["queueTicket"].update(sentAt=at-30,acceptedAt=at+5)
+        s["lastStopAt"]=at+5
+        self.write_session(s)
+
+    def write_session(self, session):
+        (self.hooks/"ralph-state.json").write_text(json.dumps(dict(sessions=dict(A=session))))
+
+    def queue_step(self, expected="", result=0, change=""):
+        source = """
+            import {pathToFileURL} from 'node:url';
+            import fs from 'node:fs';
+            const m = await import(pathToFileURL(process.argv[1]).href);
+            const row=m.tail("A"), cfg=m.readConfig();
+            m.observeQueue("A",row,cfg.runId);
+            if (process.argv[3]==="abort")
+              fs.appendFileSync(".codex/A.jsonl",JSON.stringify({payload:{type:"turn_aborted",turn_id:row.lastTurnId}})+"\\n");
+            if (process.argv[3]==="stop") m.atomicJSON(".codex/ralph-loop-config.json",{...cfg,enabled:false});
+            const calls=[];
+            m.wakeQueued("A",row,cfg.runId,token=>{
+              const p=m.readState().sessions.A.queuePending;
+              if (p.token!==token || p.turn!==row.lastTurnId || p.queueKey!==row.queueKey) throw Error("bad permit");
+              calls.push(p.action);
+              return Number(process.argv[2]);
+            });
+            console.log(JSON.stringify(calls));
+        """
+        r=subprocess.run([NODE,"--input-type=module","--eval",source,self.hooks/"ralph-queue-relay.mjs",
+                          str(result),change],capture_output=True,check=True,timeout=7,**self.opts)
+        self.assertEqual(json.loads(r.stdout), [expected] if expected else [])
+
+    def test_queue_warning_never_counts_as_start_or_resends(self):
+        self.submit_queue()
+        row=self.helper("tail","A")
+        self.assertTrue(row["queueOwned"])
+        self.assertNotIn("local-id",json.dumps(row))
+        self.assertEqual(row["queueCount"],1)
+        self.queue_step("visit")
+        self.queue_step()
+        self.dispatch_now()
+        self.assertEqual(len(self.calls()),1)
+        log=self.hooks/"ralph-loop.log"
+        self.assertNotIn("QUEUE_STARTED",log.read_text())
+        self.trace([dict(type="task_started",turn_id="t2")])
+        with contextlib.closing(sqlite3.connect(self.home/"queue_1.sqlite")) as db:
+            db.execute("DELETE FROM queued_items")
+            db.commit()
+        self.queue_step()
+        self.queue_step()
+        self.assertEqual(log.read_text().count("QUEUE_STARTED"),1)
+        self.assertNotIn("queueTicket",self.state())
+
+    def test_upgrade_checks_old_acceptance_and_both_prompt_and_reply(self):
+        self.submit_queue()
+        s=self.state()
+        del s["queueTicket"]
+        self.write_session(s)
+        self.assertTrue(self.helper("tail","A")["queueLegacy"])
+        self.cfg["defaultPrompt"]="changed"
+        self.save()
+        self.assertFalse(self.helper("tail","A")["queueOwned"])
+        self.cfg["defaultPrompt"]="abc"
+        self.save()
+        self.trace([dict(type="task_complete",turn_id="t1",last_agent_message="other")])
+        self.assertFalse(self.helper("tail","A")["queueOwned"])
+        self.trace([dict(type="task_complete",turn_id="t1",last_agent_message="work")])
+        self.queue_step("visit")
+        self.queue_step()
+        self.assertEqual(len(self.calls()),1)
+
+    def test_queue_edited_replaced_multiple_expired_and_foreign_are_left_alone(self):
+        self.submit_queue()
+        self.queue_step("visit",11)
+        self.queue_step()
+        with contextlib.closing(sqlite3.connect(self.home/"queue_1.sqlite")) as db:
+            for sql in ("UPDATE queued_items SET updated_at_ms=updated_at_ms+1",
+                        "UPDATE queued_items SET payload_json=replace(payload_json,'abc','xyz')",
+                        "UPDATE queued_items SET id='replacement'",
+                        "UPDATE queued_items SET created_at_ms=1,updated_at_ms=1",
+                        "INSERT INTO queued_items SELECT * FROM queued_items"):
+                db.execute(sql)
+                db.commit()
+                self.assertFalse(self.helper("tail","A")["queueOwned"],sql)
+                self.queue_step()
+                db.execute("DELETE FROM queued_items WHERE rowid>1")
+                at=self.state()["lastStopAt"]-5
+                db.execute("UPDATE queued_items SET updated_at_ms=?,created_at_ms=?,id='original',"
+                           "payload_json=replace(payload_json,'xyz','abc')",(at,at))
+                db.commit()
+        self.write_session({})
+        self.queue_step()
+        self.assertFalse(self.helper("tail","A")["queueOwned"])
+
+    def test_queue_ignores_recent_inactive_running_and_ambiguous_results(self):
+        self.submit_queue(age=800)
+        self.queue_step()
+        s=self.state()
+        s["queueTicket"]["sentAt"]-=18000
+        s["queueTicket"]["acceptedAt"]-=18000
+        s["queueTicket"].pop("key",None)
+        s["lastStopAt"]-=18000
+        self.write_session(s)
+        with contextlib.closing(sqlite3.connect(self.home/"queue_1.sqlite")) as db:
+            db.execute("UPDATE queued_items SET created_at_ms=created_at_ms-18000,updated_at_ms=updated_at_ms-18000")
+            db.commit()
+        self.cfg["recoveryOnly"]=True
+        self.save()
+        self.queue_step()
+        self.cfg["recoveryOnly"]=False
+        self.save()
+        prefs=self.home/"pilot-settings.json"
+        prefs.write_text('{"networkRecovery":false}')
+        self.queue_step()
+        prefs.write_text('{"networkRecovery":true}')
+        self.queue_step("visit",-1)
+        self.queue_step()
+        self.trace([dict(type="task_started",turn_id="t1")])
+        self.queue_step()
+        self.assertEqual(len(self.calls()),1)
+
+    def test_queue_aborted_during_wake_and_stop_cancel(self):
+        self.submit_queue()
+        self.queue_step(change="stop")
+        self.save()
+        self.queue_step(change="abort")
+        self.queue_step()
+        self.assertEqual(len(self.calls()),1)
+
+    def test_interrupted_queue_requires_fresh_consent_exact_item_and_run(self):
+        self.trace([dict(type="turn_aborted",turn_id="t1")])
+        self.queued_item()
+        self.dispatch_now()
+        self.queue_step()
+        t=self.cfg["threads"]["A"]
+        key=self.helper("tail","A")["queueKey"]
+        t.update(resumeKey="k",resumeInterruptedTurn="t1",resumeRun="old",resumeQueueKey=key,
+                 resumeUntil=int(time.time()*1000)+40000)
+        self.save()
+        self.queue_step()
+        t.update(resumeRun="first",resumeQueueKey="other")
+        self.save()
+        self.queue_step()
+        t.update(resumeQueueKey=key,resumeUntil=1)
+        self.save()
+        self.queue_step()
+        t.update(resumeUntil=int(time.time()*1000)+40000)
+        self.save()
+        self.queue_step("resumeQueue")
+        self.queue_step()
+        self.assertFalse(self.calls())
+
+    def test_interruption_without_queue_never_adds_a_message(self):
+        self.trace([dict(type="turn_aborted",turn_id="t1")])
+        self.dispatch_now()
+        self.queue_step()
+        self.cfg["threads"]["A"].update(resumeKey="k",resumeInterruptedTurn="t1",resumeRun="first",
+            resumeQueueKey="",resumeUntil=int(time.time()*1000)+40000)
+        self.save()
+        self.queue_step("resumeTurn",20)
+        self.queue_step()
+        self.assertFalse(self.calls())
+
+    def test_queue_permit_is_revoked_on_edit_mode_change_and_duplicate_title(self):
+        import uuid
+        self.submit_queue()
+        token=str(uuid.uuid4())
+        self.cfg["ownerPid"]=1234
+        self.save()
+        (self.hooks/"ralph-daemon.pid").write_text(json.dumps(dict(parentPid=1234,pid=5678,runId="first")))
+        s=self.state()
+        s["queuePending"]=dict(token=token,turn="t1",stamp="",key="",pid=5678,run="first",
+            expires=int(time.time()*1000)+30000,queueKey=self.helper("tail","A")["queueKey"],action="visit")
+        self.write_session(s)
+        self.assertEqual(self.helper("native-target",token),{})
+        with contextlib.closing(sqlite3.connect(self.home/"state_5.sqlite")) as db:
+            db.execute("UPDATE threads SET title='Unique' WHERE id='A'")
+            db.commit()
+        self.assertEqual(self.helper("native-target",token)["action"],"visit")
+        self.cfg["recoveryOnly"]=True
+        self.save()
+        self.assertEqual(self.helper("native-target",token),{})
+        self.cfg["recoveryOnly"]=False
+        self.save()
+        with contextlib.closing(sqlite3.connect(self.home/"queue_1.sqlite")) as db:
+            db.execute("UPDATE queued_items SET updated_at_ms=updated_at_ms+1")
+            db.commit()
+        self.assertEqual(self.helper("native-target",token),{})
+
     def test_hyphen_prompt_is_one_cli_value(self):
         self.cfg["defaultPrompt"] = "- first item\n- second item"
         self.save()
         self.trace([dict(type="task_complete",turn_id="t1",last_agent_message="work")])
         self.dispatch_now()
-        self.assertEqual(self.calls(), [["--thread","A","--message="+self.cfg["defaultPrompt"]]])
+        self.assertEqual(self.calls(), [["--thread","A","--message="+self.cfg["defaultPrompt"],"--resume"]])
 
     def test_daemon_pid_and_double_dispatch(self):
         self.seed_db()
@@ -881,7 +1087,7 @@ class Hooks(unittest.TestCase):
             self.wait(lambda: self.state().get("count") == 1, seconds=14)
             self.assertEqual(self.hook(), {})
             self.assertEqual(len(self.calls()), 1)
-            self.assertEqual(self.calls()[0], ["--thread","A","--message","abc"])
+            self.assertEqual(self.calls()[0], ["--thread","A","--message","abc","--resume"])
             self.cfg.update(enabled=False)
             self.save()
             self.assertEqual(daemon.wait(timeout=5),0)

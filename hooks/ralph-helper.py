@@ -529,15 +529,84 @@ def save_index(cache):
                 pass
 
 
-def get_queued_threads():
+def queue_snapshot(selected):
+    """Read one consistent, read-only snapshot. Never return a queued message or its client ID."""
     db = database("queue")
     if not db:
-        return set(), False
+        return {}, False
     try:
         with closing(connect_readonly(db)) as conn:
-            return {r[0] for r in conn.execute("SELECT DISTINCT thread_id FROM queued_items") if r[0]}, False
+            conn.execute("BEGIN")
+            result = {tid: dict(queueCount=n) for tid, n in conn.execute(
+                "SELECT thread_id, COUNT(*) FROM queued_items GROUP BY thread_id") if tid}
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(queued_items)")}
+            if not {"id", "payload_json", "created_at_ms", "updated_at_ms"} <= cols:
+                return result, False  # Older CLI. Still block duplicate sends.
+            for tid in selected & result.keys():
+                if result[tid]["queueCount"] != 1:
+                    continue
+                item = conn.execute("SELECT id,created_at_ms,updated_at_ms,payload_json FROM queued_items "
+                                    "WHERE thread_id=? AND length(payload_json)<=?", (tid, MAX_LINE)).fetchone()
+                if not item:
+                    continue
+                uid, created, updated, body = item
+                if not uid or not count(created) or created != updated or not isinstance(body, str):
+                    continue
+                try:
+                    payload = as_dict(json.loads(body))
+                    entry = as_dict(payload.get("UserInput"))
+                    parts = entry.get("content")
+                    if (set(payload) != {"UserInput"} or not entry.get("client_id") or
+                            not isinstance(parts, list) or len(parts) != 1):
+                        continue
+                    part = as_dict(parts[0])
+                    text = part.get("text")
+                    if (part.get("type") != "text" or part.get("text_elements") or
+                            not isinstance(text, str) or not text.strip()):
+                        continue
+                    identity = json.dumps([tid, uid, created, body], ensure_ascii=True)
+                    result[tid].update(queueSince=created, queueKey=hashlib.sha256(identity.encode()).hexdigest(),
+                                       digest=hashlib.sha256(text.encode()).hexdigest())
+                except (TypeError, ValueError, UnicodeError, RecursionError):
+                    continue
+            return result, False
     except sqlite3.Error:
-        return set(), True
+        return {}, True
+
+
+def get_queued_threads():
+    items, unknown = queue_snapshot(set())
+    return set(items), unknown
+
+
+def queue_status(item, state, tail, now, thread, cfg):
+    receipt = as_dict(state.get("queueTicket"))
+    created, key = item.get("queueSince", 0), item.get("queueKey", "")
+    sent = count(receipt.get("sentAt")) or 0
+    accepted = count(receipt.get("acceptedAt")) or 0
+    same = bool(receipt and receipt.get("turn") == tail["lastTurnId"] and
+                state.get("lastTurnId") == tail["lastTurnId"] and accepted == tail["lastStopAt"])
+    owned = bool(same and key and receipt.get("digest") == item.get("digest") and
+                 sent > 0 and sent <= created <= accepted <= now and accepted - sent <= 65000 and
+                 now - created < 6 * 3600000 and (not receipt.get("key") or receipt["key"] == key))
+    # Beta 6 kept the previous reply digest and acceptance time but no queue ID.
+    # Bind only a single unedited item from that send, and only with the same saved prompt.
+    old = False
+    if (not receipt and key and state.get("lastAction") in ("queue_sent", "queue_relay")
+            and state.get("lastTurnId") == tail["lastTurnId"] and tail["status"] == "idle"
+            and not state.get("pauseReason") and 0 < created <= tail["lastStopAt"] <= now
+            and tail["lastStopAt"] - created <= 500 and now - created < 21600000):
+        prompt = "" if thread.get("useDefaultPrompt") else str(thread.get("prompt") or "").strip()
+        prompt = prompt or str(cfg.get("defaultPrompt") or "").strip()
+        old = bool(prompt and hashlib.sha256(prompt.encode("utf8", "replace")).hexdigest() == item.get("digest")
+                   and hashlib.sha256(tail["lastAssistantMessage"].encode("utf8", "replace")).hexdigest()
+                   == state.get("event"))
+    wake = as_dict(state.get("queueWake"))
+    return dict(queueKey=key, queueCount=item.get("queueCount", 0), queueSince=created,
+                queueOwned=owned or old, queueLegacy=old,
+                queueUnconfirmed=bool(same and not item and now - accepted >= 45000),
+                queueWakeState=wake.get("status", "") if wake.get("turn") == tail["lastTurnId"]
+                and wake.get("key") == key else "")
 
 
 def thread_records(limit, selected, only):
@@ -754,7 +823,7 @@ def list_threads(limit=40, only=None, watch=False, track=False):
         return []
     names = {} if watch or only is not None else load_index_names()
     sessions = as_dict(read_json(STATE_FILE).get("sessions"))
-    queued, unknown = get_queued_threads()
+    queued, unknown = queue_snapshot(selected if only is None else {only} & selected)
     prefs_path = CODEX_HOME / "pilot-settings.json"
     prefs = read_json(prefs_path)
     proxy = not prefs_path.exists() or prefs.get("proxyRecovery") is True
@@ -780,6 +849,7 @@ def list_threads(limit=40, only=None, watch=False, track=False):
         if tail["status"] == "running" and not tail["lastActivityAt"] and 0 < tail.get("sizeMB", 0):
             tail["lastActivityAt"] = epoch_ms(updated)
         tail["lastStopAt"] = count(state.get("lastStopAt")) or 0
+        tail.update(queue_status(queued.get(tid, {}), state, tail, now, thread, cfg))
         if (proxy and tid in selected and cfg.get("enabled") is True and tail.get("quotaLimited")
                 and tail.get("quotaReason") == "usage_limit" and not state.get("cliQuota")
                 and not unknown and tid not in queued
@@ -822,7 +892,7 @@ def list_threads(limit=40, only=None, watch=False, track=False):
 
 
 def native_target(token):
-    """Issue a short-lived UI permit only for the exact failed turn reserved by this guard."""
+    """Issue a short-lived UI permit only for the exact turn and action reserved by this guard."""
     if not re.fullmatch(r"[a-f0-9-]{36}", token):
         return {}
     cfg = read_json(CONFIG_FILE)
@@ -832,6 +902,8 @@ def native_target(token):
         return {}
     for tid, state in as_dict(read_json(STATE_FILE).get("sessions")).items():
         pending = as_dict(as_dict(state).get("nativePending"))
+        if pending.get("token") != token:
+            pending = as_dict(as_dict(state).get("queuePending"))
         if pending.get("token") != token:
             continue
         thread = as_dict(as_dict(cfg.get("threads")).get(tid))
@@ -845,11 +917,30 @@ def native_target(token):
         row = rows[0]
         limit = thread.get("maxLoops") or 0
         quota = bool(pending.get("quota") and row["nativeQuota"] and row["status"] == "limited")
-        if ((not quota and (row.get("status") != "error" or not row["networkError"] or not row["networkRecovery"]))
-                or bool(pending.get("quota")) != quota
-                or row["lastTurnId"] != pending.get("turn") or row["lastEventTime"] != pending.get("stamp")
-                or row["queued"] or row["queueUnknown"] or row["approvalRequired"] or row["stopPhraseHit"]
-                or (row["quotaLimited"] and not quota) or (limit and row["loopCount"] >= limit)):
+        action = pending.get("action", "network")
+        if (row["lastTurnId"] != pending.get("turn") or row["lastEventTime"] != pending.get("stamp")
+                or row["queueUnknown"] or row["approvalRequired"] or row["stopPhraseHit"]
+                or (row["quotaLimited"] and not quota)):
+            return {}
+        if action == "visit":
+            if (not row["queueOwned"] or row["queueKey"] != pending.get("queueKey") or
+                    row["status"] != "idle" or row["lastEventType"] != "task_complete" or
+                    row["pauseReason"] or row["recoveryOnly"] or not row["networkRecovery"] or
+                    not 12000 <= time.time() * 1000 - row["queueSince"] < 6 * 3600000):
+                return {}
+        elif action in ("resumeQueue", "resumeTurn"):
+            if (row["status"] != "aborted" or row["lastEventType"] != "turn_aborted" or
+                    row["pauseReason"] != "interrupted" or not pending.get("key") or
+                    thread.get("resumeInterruptedTurn") != row["lastTurnId"] or
+                    thread.get("resumeRun") != cfg["runId"] or thread.get("resumeQueueKey") != row["queueKey"] or
+                    pending.get("queueKey") != row["queueKey"] or (action == "resumeQueue") != row["queued"] or
+                    (row["queued"] and (not row["queueKey"] or row["queueCount"] != 1)) or
+                    (count(thread.get("resumeUntil")) or 0) <= time.time() * 1000 or
+                    (limit and row["loopCount"] >= limit)):
+                return {}
+        elif (action != "network" or row["queued"] or bool(pending.get("quota")) != quota
+              or (not quota and (row["status"] != "error" or not row["networkError"] or not row["networkRecovery"]))
+              or (limit and row["loopCount"] >= limit)):
             return {}
         names = load_index_names()
         title = str(names.get(tid) or row["name"]).strip()
@@ -866,7 +957,7 @@ def native_target(token):
                 if other != tid and any(str(v or "").strip().casefold() == title.casefold()
                                         for v in (name, names.get(other), fallback)):
                     return {}
-        return dict(name=title, id=tid, turn=pending["turn"], code=-1 if quota else row["errorStatus"],
+        return dict(name=title, id=tid, turn=pending["turn"], action=action, code=-1 if quota else row["errorStatus"],
                     owner=cfg["ownerPid"], daemon=daemon["pid"])
     return {}
 

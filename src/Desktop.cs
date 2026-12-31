@@ -213,8 +213,8 @@ namespace CodexRalphController
                 T("只恢复你已启动的守护。10 分钟内最多尝试 3 次，手动停止后不重启。",
                 "Only after you start monitoring. Up to three attempts in ten minutes. A manual stop stays stopped."), true);
             Option("NetworkRecovery", prefs.networkRecovery, T("原生「继续」恢复", "Resume with native Continue"),
-                T("允许守护切换对话，恢复断线或仅异常模式下的额度暂停。连续中断 3 次后每 5 分钟复查。",
-                "Allow switching threads to recover disconnects and, in Recovery only, cleared quota pauses. After three failed retries Pilot checks every five minutes."), true);
+                T("允许切换对话，恢复断线、仅异常模式下的额度暂停，或打开 Pilot 排队未启动的对话。不会自动重启手动中断。",
+                "Allow switching chats for disconnects, cleared limits in Recovery only, and Pilot’s stalled queue. Interruptions require confirmation."), true);
             Option("DesktopNotify", prefs.notifications, T("Windows 通知", "Windows notifications"),
                 T("完成、暂停、恢复或长时间无活动时提醒。通知不含对话名称或指令。",
                 "Notify on completion, pause, recovery or inactivity. Names and prompts stay private."), available);
@@ -300,13 +300,19 @@ namespace CodexRalphController
             return row.status == "running" && !row.queued && !row.queueUnknown && !row.approvalRequired &&
                 activity > 0 && Clock - activity >= 15 * 60000;
         }
+        static bool QueueDelayed(ThreadRow row)
+        {
+            return row.queued && (row.queueCount > 1 || !row.queueOwned ||
+                (row.queueSince > 0 && Clock - row.queueSince >= 45000));
+        }
         static string Condition(ThreadRow row)
         {
-            if (row.queued) return "queued";
             if (row.approvalRequired) return "needs_input";
             if (row.status == "running") return Stale(row) ? "stale" : Sleeping(row) ? "sleep" : "running";
             if (row.status == "aborted") return "interrupted";
             if (WaitingForQuota(row) && !row.nativeQuota) return "quota";
+            if (row.status == "idle" && row.queued) return QueueDelayed(row) ? "queue_waiting" : "queued";
+            if (row.queueUnconfirmed) return "queue_unconfirmed";
             return string.IsNullOrEmpty(row.pauseReason) ? row.status : row.pauseReason;
         }
         void ObserveChanges(List<ThreadRow> fresh)
@@ -320,6 +326,8 @@ namespace CodexRalphController
                 prior[row.id] = next;
                 if (existed && before == next) continue;
                 if (next == "stale") Notify(T("有对话已 15 分钟无活动，请在 Codex 查看。", "No activity for 15 minutes. Check the thread in Codex."));
+                else if (next == "queue_waiting" || next == "queue_unconfirmed")
+                    Notify(T("有对话尚未启动，请查看 Codex 原队列。", "A thread has not started. Review the queue in Codex."));
                 else if (!existed) continue;
                 else if (next == "completed") Notify(T("有对话已标记完成，已暂停续跑。", "A thread was marked complete. Follow-ups paused."));
                 else if (next == "quota") Notify(T("有对话因限额暂停，详见运行看板。", "A thread hit its limit. See Activity."));

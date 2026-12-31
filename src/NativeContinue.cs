@@ -18,6 +18,7 @@ namespace CodexRalphController
         public string name { get; set; }
         public string id { get; set; }
         public string turn { get; set; }
+        public string action { get; set; }
         public int code { get; set; }
         public int daemon { get; set; }
         public int owner { get; set; }
@@ -116,6 +117,40 @@ namespace CodexRalphController
             return (name == "继续" || name == "Continue" || name == "繼續") &&
                 (classes ?? "").Split(' ').Contains("size-token-button-composer");
         }
+        internal static bool IsQueueContinue(string name, string classes)
+        {
+            return (name == "继续" || name == "Continue" || name == "Resume" || name == "繼續") &&
+                !(classes ?? "").Split(' ').Contains("size-token-button-composer");
+        }
+        static Element QueueButton(Element doc)
+        {
+            // A paused queue and the empty composer can both say "Continue".
+            // Require the queue's own menu and pause notice in the same region.
+            var matches = new List<Element>();
+            foreach (var b in Controls(doc, ControlType.Button).Where(x =>
+                IsQueueContinue(x.Current.Name, x.Current.ClassName) && x.Current.IsEnabled && !x.Current.IsOffscreen))
+            {
+                var group = TreeWalker.RawViewWalker.GetParent(b);
+                if (group == null || group.Current.ControlType != ControlType.Group) continue;
+                var area = group.Current.BoundingRectangle;
+                if (area.IsEmpty || !area.Contains(b.Current.BoundingRectangle) ||
+                    Controls(group, ControlType.Edit).Any()) continue;
+                var menus = Controls(group, ControlType.Button).Where(x => !x.Current.IsOffscreen &&
+                    Regex.IsMatch(x.Current.Name ?? "", @"^(排队消息操作|排隊訊息操作|Queued message actions|Queued message options)$",
+                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+                if (Unique(menus) == null) continue;
+                if (Controls(doc, ControlType.Text).Any(x => !x.Current.IsOffscreen &&
+                    area.Contains(x.Current.BoundingRectangle) && Regex.IsMatch(x.Current.Name ?? "",
+                        @"队列已暂停|佇列已暫停|\bqueue (?:is |was |has been )?paused\b",
+                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))) matches.Add(b);
+            }
+            return Unique(matches);
+        }
+        static bool Same(NativeTarget a, NativeTarget b)
+        {
+            return a != null && b != null && a.id == b.id && a.turn == b.turn && a.name == b.name &&
+                a.action == b.action && a.code == b.code && a.daemon == b.daemon && a.owner == b.owner;
+        }
         static Element Button(Element doc)
         {
             var button = Unique(Controls(doc, ControlType.Button).Where(x =>
@@ -172,18 +207,26 @@ namespace CodexRalphController
         // The daemon waits for a new turn before reporting recovery, even after Invoke.
         internal static int CheckDesktop(Func<NativeTarget> read, bool inspectOnly)
         {
+            if (!NetworkInterface.GetIsNetworkAvailable()) return Offline;
+            return CheckWindow(read, inspectOnly, () => Unique(Element.RootElement.FindAll(TreeScope.Children,
+                Condition.TrueCondition).Cast<Element>().Where(IsDesktop)), LastInput);
+        }
+
+        internal static int CheckWindow(Func<NativeTarget> read, bool inspectOnly,
+            Func<Element> locate, Func<uint> lastInput)
+        {
             Element window = null;
             NativeTarget t = null;
             string original = null;
             bool invoked = false, moved = false;
-            uint input = LastInput();
+            uint input = lastInput();
             try
             {
                 t = read();
                 if (t == null) return Changed;
-                if (!NetworkInterface.GetIsNetworkAvailable()) return Offline;
-                window = Unique(Element.RootElement.FindAll(TreeScope.Children, Condition.TrueCondition)
-                    .Cast<Element>().Where(IsDesktop));
+                bool visit = t.action == "visit", queue = t.action == "resumeQueue", restart = t.action == "resumeTurn";
+                if (!visit && !queue && !restart && !string.IsNullOrEmpty(t.action) && t.action != "network") return Changed;
+                window = locate();
                 if (window == null) return NoWindow;
                 var hwnd = (IntPtr)window.Current.NativeWindowHandle;
                 if (!inspectOnly && hwnd == GetForegroundWindow() &&
@@ -191,18 +234,30 @@ namespace CodexRalphController
                 var doc = Document(window);
                 if (doc == null) return NoWindow;
                 original = doc.Current.Name;
-                if (original != t.name)
+                if (original != t.name || visit)
                 {
+                    if (inspectOnly) return WrongThread;
+                    if (!Same(t, read())) return Changed;
+                    doc = Document(window);
+                    if (doc == null || doc.Current.Name != original || IsIconic(hwnd)) return Changed;
                     var dest = Sidebar(doc, t.name);
                     if (dest == null || Sidebar(doc, original) == null) return WrongThread;
-                    if (!EmptyEditor(doc) || LastInput() != input) return Busy;
+                    if (!EmptyEditor(doc) || lastInput() != input) return Busy;
+                    // Visiting an idle thread is itself the one permitted action.
+                    if (visit) invoked = true;
                     Click(dest);
-                    moved = true;
+                    moved = original != t.name;
                 }
                 doc = WaitFor(window, t.name);
+                if (visit)
+                {
+                    if (doc == null) return Uncertain;
+                    Thread.Sleep(1500);
+                    return 0;
+                }
                 if (doc == null || Sidebar(doc, t.name) == null) return WrongThread;
                 var timer = Stopwatch.StartNew();
-                while (Button(doc) == null || !MatchesError(doc, t.code))
+                while (queue ? QueueButton(doc) == null : Button(doc) == null || (!restart && !MatchesError(doc, t.code)))
                 {
                     if (timer.ElapsedMilliseconds > 2500) return NoButton;
                     Thread.Sleep(150);
@@ -210,14 +265,14 @@ namespace CodexRalphController
                     if (doc == null || doc.Current.Name != t.name) return WrongThread;
                 }
                 var fresh = read();
-                if (fresh == null || fresh.id != t.id || fresh.turn != t.turn || fresh.name != t.name ||
-                    fresh.code != t.code || fresh.daemon != t.daemon || fresh.owner != t.owner) return Changed;
+                if (!Same(t, fresh)) return Changed;
                 doc = Document(window);
-                if (doc == null || doc.Current.Name != t.name || !EmptyEditor(doc) || !MatchesError(doc, t.code))
+                if (doc == null || doc.Current.Name != t.name || !EmptyEditor(doc) ||
+                    (!queue && !restart && !MatchesError(doc, t.code)) || (!queue && QueueButton(doc) != null))
                     return Changed;
-                var control = Button(doc);
+                var control = queue ? QueueButton(doc) : Button(doc);
                 if (control == null) return NoButton;
-                if (LastInput() != input || IsIconic(hwnd)) return Busy;
+                if (lastInput() != input || IsIconic(hwnd)) return Busy;
                 if (inspectOnly) return 0;
                 // Verify owner liveness again right before invoking the native control.
                 using (var daemon = Process.GetProcessById(t.daemon))
@@ -232,13 +287,13 @@ namespace CodexRalphController
             {
                 try
                 {
-                    if (moved && input == LastInput())
+                    if (moved && input == lastInput())
                     {
                         var doc = Document(window);
                         if (doc != null && doc.Current.Name == t.name && EmptyEditor(doc))
                         {
                             var back = Sidebar(doc, original);
-                            if (back != null && input == LastInput()) Click(back);
+                            if (back != null && input == lastInput()) Click(back);
                         }
                     }
                 }

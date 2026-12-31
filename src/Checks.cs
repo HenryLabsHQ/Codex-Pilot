@@ -127,7 +127,7 @@ namespace CodexRalphController
                     AddCheck(T("异常恢复", "Recovery"), !prefs.networkRecovery ?
                         T("原生恢复已关，可在设置中开启。", "Native recovery is off in Settings.") :
                         report.errors + T(" 个网络中断，", " disconnected, ") +
-                        report.interrupted + T(" 个手动中断，", " interrupted, ") + report.blocked + T(" 个等待处理", " queued or pending approval"),
+                        report.interrupted + T(" 个已中断，", " interrupted, ") + report.blocked + T(" 个排队或待确认", " queued or pending approval"),
                         prefs.networkRecovery && report.blocked == 0 && report.interrupted == 0, false);
                 }
                 if (!cfg.recoveryOnly && !HookInstalled()) AddCheck("Stop Hook",

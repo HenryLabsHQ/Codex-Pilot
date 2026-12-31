@@ -5,7 +5,8 @@ $ErrorActionPreference = 'Stop'
 $testOptions = @('/nologo', '/target:exe', '/platform:x64', '/langversion:5', '/optimize+',
     '/codepage:65001', '/utf8output', "/resource:$xaml,Shell.xaml", "/win32manifest:$manifest")
 foreach ($ref in $refs) { $testOptions += "/reference:$ref" }
-foreach ($suite in 'UITests', 'DropdownTests', 'CommandTests', 'EngineTests', 'PilotTests', 'UpdateTests') {
+$testOptions += "/reference:$framework\WPF\UIAutomationProvider.dll"
+foreach ($suite in 'UITests', 'DropdownTests', 'CommandTests', 'EngineTests', 'PilotTests', 'UpdateTests', 'NativeWindowTests') {
     $testFile = Join-Path $PSScriptRoot "tests\$suite.cs"
     $binary = Join-Path $dist "$suite.exe"
     & $compiler @testOptions "/main:$suite" "/out:$binary" @sources $testFile

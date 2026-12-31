@@ -441,7 +441,7 @@ namespace CodexRalphController
                     if (!ready || row == null || row.id != id || row.queued || row.queueUnknown ||
                         row.approvalRequired || WaitingForQuota(row) ||
                         (cfg.enabled && Picked(id)) || (batch && !string.IsNullOrEmpty(row.pauseReason)) ||
-                        (row.status != "idle" && row.status != "aborted") || (batch && row.status == "aborted") ||
+                        row.status != "idle" || row.queueUnconfirmed ||
                         !rows.Any(r => r.id == id) || (batch && !Filtered(true).Any(r => r.id == id)) ||
                         (!batch && current != id) || NeedsSave(new[] { id }))
                     {
