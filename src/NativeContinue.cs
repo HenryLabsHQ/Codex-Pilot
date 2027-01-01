@@ -44,7 +44,7 @@ namespace CodexRalphController
         static NativeTarget Read(string token)
         {
             string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
-            var r = Commands.RunAsync("python.exe", 4500, "-I", "-B", Path.Combine(home, "hooks",
+            var r = Commands.RunAsync(Commands.Tool("python.exe"), 4500, "-I", "-B", Path.Combine(home, "hooks",
                 "ralph-helper.py"), "native-target", token).GetAwaiter().GetResult();
             if (!r.Ok) return null;
             var t = new JavaScriptSerializer().Deserialize<NativeTarget>(r.Output);

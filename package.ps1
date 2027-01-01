@@ -23,7 +23,7 @@ $resources = [ordered]@{
 }
 $flags = @('/nologo','/target:winexe','/platform:x64','/langversion:5','/optimize+',
     '/codepage:65001','/utf8output',"/out:$out","/win32icon:$icon","/win32manifest:$manifest")
-foreach ($ref in @('System.dll','System.Core.dll','System.Xaml.dll','System.Xml.dll')) {
+foreach ($ref in @('System.dll','System.Core.dll','System.Xaml.dll','System.Xml.dll','System.IO.Compression.dll')) {
     $flags += "/reference:$ref"
 }
 foreach ($ref in @('WindowsBase.dll','PresentationCore.dll','PresentationFramework.dll')) {
@@ -34,6 +34,11 @@ foreach ($entry in $resources.GetEnumerator()) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing installer input: $path" }
     $flags += "/resource:$path,$($entry.Key)"
 }
+. (Join-Path $PSScriptRoot 'installer\Runtime.ps1')
+foreach ($entry in (Get-PilotRuntimeResources).GetEnumerator()) {
+    $flags += "/resource:$($entry.Value),$($entry.Key)"
+}
 & $compiler @flags $source
 if ($LASTEXITCODE -ne 0) { throw "Setup build failed ($LASTEXITCODE)." }
+if ((Get-Item -LiteralPath $out).Length -gt 64MB) { throw 'Setup exceeds the update limit in Beta 3-8.' }
 Get-Item -LiteralPath $out | Select-Object FullName,Length

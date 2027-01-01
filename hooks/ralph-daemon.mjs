@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import {
-  atomicJSON, delay, dispatch, hooks, locked, log, pidFile, readConfig,
+  atomicJSON, delay, dispatch, hooks, python, locked, log, pidFile, readConfig,
   readPid, readState, reserve, observe, processAlive, recoverNetwork, observeNetworkResult, observeQueue, wakeQueued,
 } from "./ralph-queue-relay.mjs";
 
@@ -77,7 +77,7 @@ function snapshot() {
   if (cached && now >= cached.at && now - cached.at < cached.ttl && cached.key &&
       signature(cached.files) === cached.key) return cached.rows;
   const before = signature([]);
-  const res = spawnSync("python", [helper, "watch", "--track"], {
+  const res = spawnSync(python, ["-I", "-B", helper, "watch", "--track"], {
     windowsHide: true, encoding: "utf8", timeout: 15000, maxBuffer: 8 * 1024 * 1024,
   });
   if (res.status !== 0 || !res.stdout) {

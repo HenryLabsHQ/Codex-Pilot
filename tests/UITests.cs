@@ -127,6 +127,14 @@ internal static class UITests
         CheckPreset(Read(home), false);
         c.SetRows(Rows(false));
         c.SelectThread(A);
+        c.ShowPreviousExit();
+        Check(Get<Border>(w, "GuardNotice").Visibility == Visibility.Visible &&
+            Get<TextBlock>(w, "GuardReason").Text.Contains("未正常结束") && !Read(home).enabled,
+            "An interrupted run must warn once and remain paused.");
+        Click(w, "DismissGuardNotice");
+        c.ShowPreviousExit();
+        Check(Get<Border>(w, "GuardNotice").Visibility != Visibility.Visible, "Replayed recovery notice.");
+        Console.WriteLine("PASS unclean exit warning, dismiss once, never start automatically");
         var prompt = Get<TextBox>(w, "Prompt");
         var useDefault = Get<CheckBox>(w, "UseDefault");
         Check(useDefault.IsChecked == false && prompt.Text == OriginalA, "Incorrect initial custom prompt.");
@@ -201,6 +209,8 @@ internal static class UITests
         var next = reopened.Window;
         reopened.SetRows(Rows(false));
         reopened.SelectThread(A);
+        reopened.ShowPreviousExit();
+        Check(Get<Border>(next, "GuardNotice").Visibility != Visibility.Visible, "Normal reopen warned about an old run.");
         Check(Get<TextBox>(next, "Prompt").Text == DraftA, "Custom prompt lost after reopen.");
         reopened.SelectThread(B);
         Check(Get<TextBox>(next, "Prompt").Text == DraftGlobal, "Global prompt lost after reopen.");

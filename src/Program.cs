@@ -13,8 +13,8 @@ using System.Windows.Threading;
 [assembly: System.Reflection.AssemblyCompany("HenryLabsHQ")]
 [assembly: System.Reflection.AssemblyProduct("Codex Pilot")]
 [assembly: System.Reflection.AssemblyDescription("Unofficial Windows companion for local Codex threads")]
-[assembly: System.Reflection.AssemblyVersion("2.1.0.8")]
-[assembly: System.Reflection.AssemblyInformationalVersion("2.1.0-beta.8")]
+[assembly: System.Reflection.AssemblyVersion("2.1.0.9")]
+[assembly: System.Reflection.AssemblyInformationalVersion("2.1.0-beta.9")]
 namespace CodexRalphController
 {
     internal static class Program
@@ -22,6 +22,11 @@ namespace CodexRalphController
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Length > 0 && (args[0] == "--uninstall" || args[0] == "--remove-copy"))
+            {
+                Environment.ExitCode = Removal.Run(args);
+                return;
+            }
             if (args.Length > 0 && args[0] == "--native-continue")
             {
                 Environment.ExitCode = args.Length == 2 ? NativeContinue.Run(args[1]) : 14;
@@ -57,6 +62,7 @@ namespace CodexRalphController
                     string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
                     var c = new Controller(Path.Combine(profile, ".codex"), true);
                     try { app.Run(c.Window); }
+                    catch (Exception ex) { c.RecordInterruptedExit(ex); throw; }
                     finally { c.CleanupOnExit(); }
                 }
                 catch (Exception ex)
@@ -187,6 +193,7 @@ namespace CodexRalphController
                     return;
                 }
 
+                RecoveryLog(installReady ? "PILOT_UPDATE_EXIT" : sessionEnding ? "PILOT_WINDOWS_EXIT" : "PILOT_CLEAN_EXIT");
                 timer.Stop();
                 updateTimer.Stop();
                 DisposeDesktop();
@@ -200,6 +207,7 @@ namespace CodexRalphController
                 {
                     timer.Start();
                     await Refresh(false);
+                    ShowPreviousExit();
                 };
             }
         }
@@ -234,6 +242,7 @@ namespace CodexRalphController
                 throw new InvalidDataException(Language.Pick("模板或对话配置有误，已保留原文件。", "Invalid template or thread settings. The original file was preserved."));
             cfg.groups = (cfg.groups ?? new List<string>()).Concat(cfg.threads.Values.Select(t => t.group))
                 .Where(g => !string.IsNullOrWhiteSpace(g)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            interruptedOnOpen = cfg.enabled;
             if (cfg.enabled)
             {
                 cfg.enabled = false;

@@ -4,7 +4,7 @@
 
 **在一个窗口里管理多个 Codex 对话。该继续时续跑，该你决定时停下。**
 
-[![下载 Windows x64 测试版](https://img.shields.io/badge/Windows_x64-下载测试版-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.8/CodexPilot-Setup.exe)
+[![下载 Windows x64 测试版](https://img.shields.io/badge/Windows_x64-下载测试版-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.9/CodexPilot-Setup.exe)
 [![MIT 许可证](https://img.shields.io/badge/License-MIT-606068?style=for-the-badge)](LICENSE)
 
 [English](README.md) · [发布说明](https://github.com/HenryLabsHQ/Codex-Pilot/releases) · [反馈问题](https://github.com/HenryLabsHQ/Codex-Pilot/issues)
@@ -18,10 +18,18 @@
 ## 三步开始
 
 1. **准备 Codex。** 在 Windows 10 或 11 的 64 位电脑上登录 Codex，并打开一个测试对话。需要默认的 `%USERPROFILE%\.codex` 目录和支持 `codex queue --resume` 的本地程序。
-2. **[下载并双击安装包](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.8/CodexPilot-Setup.exe)。** 安装器会检查 Python 3.9+ 和 Node.js 18+。缺少组件时，会先征得同意再调用 WinGet。安装后重启 Codex，在 Hooks 设置中查看 Stop 命令，自行决定是否信任。测试版暂未数字签名，发布页附有 SHA-256 校验值。
+2. **[下载并双击安装包](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.9/CodexPilot-Setup.exe)。** 运行组件已内置，无需另装 Python 或 Node.js，不修改系统环境变量。安装后重启 Codex，在 Hooks 设置中查看 Stop 命令，自行决定是否信任。测试版暂未数字签名，发布页附有 SHA-256 校验值。
 3. **从桌面打开 Codex Pilot。** 勾选测试对话，保存指令，首次建议把「最大轮数」设为 2，再点「启动守护」。Pilot 可最小化或收至托盘。点「停止守护」可停止新的续跑，已提交的任务会留在 Codex。
 
-## Beta 8 · 守护开着，对话却停了？
+## Beta 9 · 下载一个安装包就够了
+
+- **离线安装。** 安装包约 49 MB，包含 Python 3.14.11、SQLite 和 Node.js 24.24.0。组件只装在 Pilot 自己的目录，不会替换电脑已有的版本。使用时仍需安装并登录 Codex。
+- **启动有确认。** 等后台进程确认接手本次守护，界面才会显示启动成功。
+- **上次怎么停的？** 守护意外结束后，再次打开会提醒你。能核对到上次心跳时，会显示时间。手动停止、正常退出和更新退出会分别留在日志里。重新打开仍然待机，只有你点「启动守护」才会继续。
+
+升级会保留模板、勾选和设置。Stop 钩子改用内置 Node.js，Codex 可能要求重新审核这条命令。Pilot 不会自动批准。
+
+## 守护开着，对话却停了？
 
 Codex 意外退出时，有时只留下开始记录。重开后，记录看起来还在运行，界面却在等你点「继续」。现在可以留在 Pilot 里处理。
 
@@ -68,11 +76,11 @@ Pilot 先看 Codex 侧栏的运行标记。发现可疑暂停后，才会打开�
 
 后台会先看文件有没有变化，再决定是否重新扫描。用三个模拟对话静置 61 秒，Beta 5 启动了 21 次辅助程序，Beta 6 启动了 3 次。随后改动一条记录，两版都在 3 秒内发现变化。实际效果取决于对话活跃程度。
 
-**已装 Beta 3 至 7？** 打开「设置 → 检查更新」即可。
+**已装 Beta 3 至 8？** 打开「设置 → 检查更新」即可。
 
 ## 怎么更新
 
-**还在用 Beta 1 或 Beta 2？** 旧版没有更新提醒。请先停止守护、退出 Pilot，再运行一次[新版安装包](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.8/CodexPilot-Setup.exe)。模板、指令、勾选和暂停记录都会保留。
+**还在用 Beta 1 或 Beta 2？** 旧版没有更新提醒。请先停止守护、退出 Pilot，再运行一次[新版安装包](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.9/CodexPilot-Setup.exe)。模板、指令、勾选和暂停记录都会保留。
 
 点击左侧栏底部的齿轮打开「设置」。Pilot 运行期间每 24 小时检查一次 GitHub 上的公开版本，包含测试版。你也可以手动检查、关闭自动检查，或将提醒推迟一天。发现新版时，侧栏会显示更新摘要，守护照常运行。
 

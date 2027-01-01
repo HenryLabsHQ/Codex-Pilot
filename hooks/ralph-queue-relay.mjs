@@ -10,6 +10,12 @@ import { spawnSync } from "node:child_process";
 export const relayFile = fileURLToPath(import.meta.url);
 export const hooks = path.dirname(relayFile);
 const home = path.dirname(hooks);
+// The installed Stop hook, daemon and detached relay all run with the same
+// private node.exe. A source checkout retains its ordinary developer fallback.
+const execDir = path.dirname(process.execPath);
+export const python = path.basename(execDir).toLowerCase() === "runtime" &&
+  path.basename(path.dirname(execDir)).toLowerCase() === "codexpilot"
+  ? path.join(execDir, "python.exe") : "python";
 const configFile = path.join(home, "ralph-loop-config.json");
 const stateFile = path.join(hooks, "ralph-state.json");
 const logFile = path.join(hooks, "ralph-loop.log");
@@ -77,19 +83,25 @@ export function locked(fn) {
   while (true) {
     try {
       fs.mkdirSync(dir);
-      try { fs.writeFileSync(marker, "", { flag: "wx" }); }
+      try { fs.writeFileSync(marker, String(process.pid), { flag: "wx" }); }
       catch (err) { try { fs.rmdirSync(dir); } catch {} throw err; }
       break;
     } catch (err) {
       if (err.code !== "EEXIST" || Date.now() > until) throw err;
       try {
         const entries = fs.readdirSync(dir);
-        if (Date.now() - fs.statSync(dir).mtimeMs > 15000) {
-          if (entries.length === 1 && /^[a-f0-9-]{36}$/i.test(entries[0])) {
-            fs.unlinkSync(path.join(dir, entries[0]));
+        const stale = Date.now() - fs.statSync(dir).mtimeMs > 15000;
+        if (entries.length === 1 && /^[a-f0-9-]{36}$/i.test(entries[0])) {
+          const prior = path.join(dir, entries[0]);
+          const owner = fs.readFileSync(prior, "utf8");
+          const known = /^[1-9]\d{0,9}$/.test(owner) && Number(owner) <= 0x7fffffff;
+          // An interrupted writer may have died between registration and
+          // releasing this marker. Never reclaim a live writer's lock.
+          if (known ? !processAlive(Number(owner), true) : stale) {
+            fs.unlinkSync(prior);
+            fs.rmdirSync(dir);
           }
-          fs.rmdirSync(dir);
-        }
+        } else if (!entries.length && stale) fs.rmdirSync(dir);
       } catch {}
       Atomics.wait(pause, 0, 0, 15);
     }
@@ -225,7 +237,7 @@ function setPause(s, id, reason, turn, key, until = 0, quotaKey = "") {
 }
 
 export function tail(id) {
-  const res = spawnSync("python", [path.join(hooks, "ralph-helper.py"), "tail", id], {
+  const res = spawnSync(python, ["-I", "-B", path.join(hooks, "ralph-helper.py"), "tail", id], {
     windowsHide: true, encoding: "utf8", timeout: 5000, maxBuffer: 2 * 1024 * 1024,
   });
   if (res.status !== 0 || !res.stdout) return null;
@@ -392,7 +404,7 @@ export function wakeQueued(id, row, run, execute) {
 // A failed turn has its own Continue button in Codex. Never enqueue text for it.
 // Use a one-use permit bound to the daemon, guard run, thread and exact terminal event.
 function probeRoute(id) {
-  const r = spawnSync("python", [path.join(hooks,"ralph-helper.py"), "probe", id],
+  const r = spawnSync(python, ["-I", "-B", path.join(hooks,"ralph-helper.py"), "probe", id],
     { windowsHide:true, encoding:"utf8", timeout:3500, maxBuffer:4096 });
   return r.status === 0 ? r.stdout.trim() : "unknown";
 }

@@ -73,6 +73,9 @@ class InstallerTests(unittest.TestCase):
             self.deploy = load("fixture_installer", self.stage / "pilot_deploy.py")
         self.assertIs(self.deploy.winreg, fake_registry)
         self.deploy.folder = self.deploy.locations = self.deploy.exclusive = forbidden
+        (self.stage / "runtime").mkdir()
+        for name in self.deploy.RUNTIME:
+            (self.stage / "runtime" / name).write_bytes(("stub:" + name).encode())
         self.registry = {}
         self.deploy.read_registry = lambda: dict(self.registry)
         self.deploy.update_registry = self.store_registry
@@ -186,7 +189,39 @@ class InstallerTests(unittest.TestCase):
         before = files(self.home)
         self.deploy_files()
         self.deploy_files(remove=True)
-        self.assertEqual(files(self.home), before)
+        restored = files(self.home)
+        self.assertEqual({p: v for p, v in restored.items() if p.parts[0] != "ralph-backups"}, before)
+        self.assertTrue(any(p.parts[0] == "ralph-backups" and p.name == "hooks.json" for p in restored))
+
+    def test_private_runtime_and_stop_command(self):
+        self.deploy_files()
+        cmd = read_json(self.hooks_file)["hooks"]["Stop"][0]["hooks"][0]["command"]
+        self.assertEqual(cmd, self.deploy.private_command(self.home, self.app))
+        self.assertNotIn(str(self.stage), self.registry["UninstallString"])
+        self.assertEqual(self.registry["UninstallString"], f'"{self.app / self.deploy.EXE}" --uninstall')
+        self.assertTrue((self.app / "runtime/node.exe").exists())
+        self.assertTrue((self.app / "runtime/python.exe").exists())
+        self.deploy_files(True)
+        self.assertFalse((self.app / "runtime").exists())
+
+    def test_existing_stop_uses_private_node_and_restores_on_uninstall(self):
+        self.deploy.hooks.apply(self.home, self.deploy.hooks.plan(self.home))
+        original = read_json(self.hooks_file)
+        self.deploy_files()
+        self.deploy_files()
+        self.assertEqual(len(read_json(self.hooks_file)["hooks"]["Stop"]), 1)
+        self.assertIn("/runtime/node.exe", read_json(self.hooks_file)["hooks"]["Stop"][0]["hooks"][0]["command"])
+        self.deploy_files(True)
+        self.assertEqual(read_json(self.hooks_file), original)
+
+    def test_modified_runtime_is_never_overwritten_or_removed(self):
+        self.deploy_files()
+        node = self.app / "runtime/node.exe"
+        node.write_bytes(b"local edit")
+        with self.assertRaises(ValueError):
+            self.deploy_files()
+        self.deploy_files(True)
+        self.assertEqual(node.read_bytes(), b"local edit")
 
     def test_invalid_config_is_not_reset(self):
         self.home.mkdir(parents=True)

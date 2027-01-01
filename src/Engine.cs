@@ -153,10 +153,12 @@ namespace CodexRalphController
 
         bool StopGuard()
         {
+            bool wasRunning = cfg.enabled;
             EndRun();
             bool saved = !cfg.enabled || Change(c => { c.enabled = false; c.ownerPid = 0; });
             bool stopped = StopProcess();
             stopFailed = !saved || !stopped;
+            if (wasRunning && !stopFailed) RecoveryLog("MONITOR_STOPPED");
             Status();
             if (stopFailed)
             {
@@ -204,7 +206,7 @@ namespace CodexRalphController
             string path = Path.Combine(hooks, "ralph-daemon.mjs");
             if (!File.Exists(path) || !File.Exists(Helper) || !File.Exists(Path.Combine(hooks, "ralph-queue-relay.mjs")))
             {
-                GuardNotice(Language.Pick("缺少守护脚本，请用安装包的 install.ps1 修复。", "Monitor scripts are missing. Run setup again to repair."));
+                GuardNotice(Language.Pick("缺少守护脚本，请重新运行安装包修复。", "Monitor scripts are missing. Run setup again to repair."));
                 return;
             }
 
@@ -251,6 +253,31 @@ namespace CodexRalphController
                         return;
                     }
 
+                    // A PID alone only confirms that Node has started. Do not
+                    // report success until it has accepted this specific run.
+                    bool confirmed = false;
+                    for (int wait = 0; wait < 80; wait++)
+                    {
+                        await Task.Delay(50);
+                        if (closing || !cfg.enabled) return;
+                        if (!Alive()) break;
+                        try
+                        {
+                            var registration = json.Deserialize<DaemonPidInfo>(File.ReadAllText(PidFile));
+                            if (registration != null && registration.pid == daemon.Id &&
+                                registration.parentPid == cfg.ownerPid && registration.runId == cfg.runId)
+                            { confirmed = true; break; }
+                        }
+                        catch (IOException) { }
+                        catch (ArgumentException) { }
+                    }
+                    if (!confirmed)
+                    {
+                        StopGuard();
+                        GuardNotice(T("后台进程未确认本次守护，已暂停。请重新启动守护。",
+                            "Monitor registration was not confirmed. Monitoring is paused. Please retry."));
+                        return;
+                    }
                     BeginRun();
                     Note(Language.Pick("守护已启动，最小化可继续运行", "Monitoring started. You can minimize the window."));
                     return;
@@ -293,7 +320,7 @@ namespace CodexRalphController
                 }
 
                 string before = InventoryStamp();
-                var result = await Commands.RunAsync("python.exe", 15000, Helper, "list", listLimit.ToString());
+                var result = await Commands.RunAsync(Commands.Tool("python.exe"), 15000, "-I", "-B", Helper, "list", listLimit.ToString());
                 if (closing)
                     return;
                 if (!result.Ok)
@@ -315,13 +342,13 @@ namespace CodexRalphController
             {
                 if (!closing)
                 {
-                    if (!readError && cfg.enabled) Notify(T("读取对话失败，请检查 Python 与本机记录。", "Cannot read threads. Check Python and local data."));
+                    if (!readError && cfg.enabled) Notify(T("读取对话失败，请检查内置组件与本机记录。", "Cannot read threads. Check Python and local data."));
                     readError = true;
                     ready = false;
                     Header();
                     RenderRows();
                     Status();
-                    Note(Language.Pick("读取对话失败，请检查 Python 和本地会话目录后刷新", "Could not load threads. Check Python and your sessions folder, then refresh."));
+                    Note(Language.Pick("读取对话失败，请检查内置组件和本地会话目录后刷新", "Could not load threads. Check Python and your sessions folder, then refresh."));
                 }
             }
             finally
@@ -428,7 +455,7 @@ namespace CodexRalphController
                         break;
                     Note(Language.Pick("正在检查并提交指令…", "Checking and submitting…"));
                     // A thread can change status while earlier items are being submitted.
-                    var check = await Commands.RunAsync("python.exe", 12000, Helper, "tail", id);
+                    var check = await Commands.RunAsync(Commands.Tool("python.exe"), 12000, "-I", "-B", Helper, "tail", id);
                     if (closing)
                         return;
                     if (!check.Ok)

@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -13,9 +14,9 @@ using System.Windows.Controls;
 using System.Windows.Markup;
 
 [assembly: AssemblyTitle("Codex Pilot Setup")]
-[assembly: AssemblyVersion("2.1.0.8")]
+[assembly: AssemblyVersion("2.1.0.9")]
 [assembly: AssemblyCompany("HenryLabsHQ")]
-[assembly: AssemblyInformationalVersion("2.1.0-beta.8")]
+[assembly: AssemblyInformationalVersion("2.1.0-beta.9")]
 [assembly: AssemblyDescription("Per-user installer for Codex Pilot")]
 
 internal sealed class Setup
@@ -38,6 +39,7 @@ internal sealed class Setup
     // The extraction names are constants, never taken from a user's filesystem.
     internal static void Extract(string stage)
     {
+        ExtractRuntime(stage);
         Directory.CreateDirectory(Path.Combine(stage, "hooks"));
         foreach (string item in Payload)
         {
@@ -72,24 +74,41 @@ internal sealed class Setup
         }
     }
 
-    static string Find(string exe)
+    // Only these files are installed. The two vendor ZIPs are pinned by digest at build time.
+    internal static readonly string[] PythonFiles = (
+        "python.exe pythonw.exe python314.dll python3.dll vcruntime140.dll vcruntime140_1.dll LICENSE.txt " +
+        "pyexpat.pyd select.pyd unicodedata.pyd winsound.pyd _asyncio.pyd _bz2.pyd _ctypes.pyd " +
+        "_decimal.pyd _elementtree.pyd _hashlib.pyd _lzma.pyd _multiprocessing.pyd _overlapped.pyd " +
+        "_queue.pyd _remote_debugging.pyd _socket.pyd _sqlite3.pyd _ssl.pyd _uuid.pyd _wmi.pyd " +
+        "_zoneinfo.pyd _zstd.pyd libcrypto-3.dll libffi-8.dll libssl-3.dll libtommath.dll sqlite3.dll " +
+        "python314.zip python314._pth python.cat").Split(' ');
+
+    static void Unpack(ZipArchive zip, string member, string dest)
     {
-        foreach (string item in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+        var e = zip.GetEntry(member);
+        if (e == null || e.Length <= 0 || e.Length > 160L * 1024 * 1024)
+            throw new InvalidDataException("Missing runtime file: " + member);
+        using (var input = e.Open())
+        using (var output = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
-            try
-            {
-                string dir = Environment.ExpandEnvironmentVariables(item.Trim().Trim('"'));
-                if (!Path.IsPathRooted(dir)) continue;
-                string file = Path.Combine(dir, exe);
-                if (!File.Exists(file)) continue;
-                // Avoid opening the Microsoft Store when an app alias is unbound.
-                if (exe == "python.exe" && dir.EndsWith(@"\Microsoft\WindowsApps", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                return file;
-            }
-            catch (ArgumentException) { }
+            input.CopyTo(output);
+            if (output.Length != e.Length) throw new InvalidDataException("Incomplete runtime file.");
         }
-        return "";
+    }
+    internal static void ExtractRuntime(string stage)
+    {
+        string runtime = Path.Combine(stage, "runtime");
+        Directory.CreateDirectory(runtime);
+        using (var stream = Resource("python.zip"))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+            foreach (string name in PythonFiles) Unpack(zip, name, Path.Combine(runtime, name));
+        using (var stream = Resource("node.zip"))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+        {
+            const string root = "node-v24.24.0-win-x64/";
+            Unpack(zip, root + "node.exe", Path.Combine(runtime, "node.exe"));
+            Unpack(zip, root + "LICENSE", Path.Combine(runtime, "NODE-LICENSE.txt"));
+        }
     }
 
     static string Run(string exe, string arguments, int timeout, string cwd)
@@ -101,6 +120,8 @@ internal sealed class Setup
             WorkingDirectory = cwd
         };
         psi.EnvironmentVariables["PILOT_LANG"] = Zh ? "zh" : "en";
+        psi.EnvironmentVariables.Remove("NODE_OPTIONS");
+        psi.EnvironmentVariables.Remove("NODE_PATH");
         using (var p = Process.Start(psi))
         {
             var output = p.StandardOutput.ReadToEndAsync();
@@ -118,26 +139,20 @@ internal sealed class Setup
         }
     }
 
-    static string Probe(bool python)
+    internal static void VerifyRuntime(string stage)
     {
-        try
-        {
-            string path = Find(python ? "python.exe" : "node.exe");
-            if (path.Length == 0) return "";
-            string version = Run(path, python ? "-I -B -c \"import sqlite3,sys;print('.'.join(map(str,sys.version_info[:3])))\"" :
-                "--version", 5000, Path.GetDirectoryName(path));
-            var parts = Regex.Match(version, @"^v?(\d+)\.(\d+)\.(\d+)$");
-            if (!parts.Success) return "";
-            int major = int.Parse(parts.Groups[1].Value), minor = int.Parse(parts.Groups[2].Value);
-            if (python ? (major != 3 || minor < 9) : major < 18) return "";
-            return version.TrimStart('v');
-        }
-        catch { return ""; }
+        string dir = Path.Combine(stage, "runtime");
+        string v = Run(Path.Combine(dir, "python.exe"),
+            "-I -B -c \"import sys,sqlite3,ctypes,winreg,hashlib;print(sys.version.split()[0])\"", 10000, dir);
+        string n = Run(Path.Combine(dir, "node.exe"), "--version", 10000, dir);
+        if (v != "3.14.11" || n != "v24.24.0") throw new InvalidDataException(
+            T("内置组件校验失败，请重新下载安装包。","Bundled runtime check failed. Download Setup again."));
     }
 
     readonly Window window;
     bool busy, complete, removed;
-    string py = "", node = "";
+    string stage;
+    bool prepared;
     TControl N<TControl>(string key) where TControl : class { return (TControl)window.FindName(key); }
     Button Primary { get { return N<Button>("Action"); } }
     Button Other { get { return N<Button>("Secondary"); } }
@@ -153,7 +168,7 @@ internal sealed class Setup
     {
         busy = value;
         Primary.IsEnabled = Other.IsEnabled = !busy;
-        Remove.IsEnabled = !busy && py.Length > 0;
+        Remove.IsEnabled = !busy && prepared;
     }
     Setup() : this(0, null) { }
     Setup(int parentId, string token)
@@ -161,6 +176,7 @@ internal sealed class Setup
         using (var stream = Resource("setup.xaml")) window = (Window)XamlReader.Load(stream);
         window.Title = T("安装 Codex Pilot", "Codex Pilot Setup");
         window.Closing += (s,e) => { if (busy) e.Cancel = true; };
+        window.Closed += (s,e) => { Cleanup(stage); };
         Text("Subtitle").Text = T("Windows 版  ·  非官方本地工具", "For Windows  ·  Independent local utility");
         Text("Intro").Text = T("安装到当前用户目录，创建桌面快捷方式并登记 Stop 钩子。已有模板和对话设置会保留，守护默认关闭。",
             "Install for this user, add a desktop shortcut and register a Stop hook. Presets and conversation settings are kept. The guard starts paused.");
@@ -173,14 +189,13 @@ internal sealed class Setup
                         WorkingDirectory = InstallDir, UseShellExecute = false });
                     window.Close();
                 }
-                else if (py.Length == 0 || node.Length == 0) await Dependencies();
+                else if (!prepared) await Scan();
                 else await Deploy(false);
             }
             catch (Exception ex) { Busy(false); Error(ex.GetBaseException().Message); }
         };
-        Other.Click += async (s,e) => {
-            if (!complete && (py.Length == 0 || node.Length == 0)) await Scan();
-            else window.Close();
+        Other.Click += (s,e) => {
+            window.Close();
         };
         Remove.Click += async (s,e) => {
             if (Confirm(T("卸载 Codex Pilot？会保留对话、预设和设置。",
@@ -208,7 +223,7 @@ internal sealed class Setup
     }
     async Task ApplyUpdate(int parentId, string token)
     {
-        if (py.Length == 0 || node.Length == 0) { window.Close(); return; }
+        if (!prepared) { window.Close(); return; }
         Busy(true);
         Text("Intro").Text = T("正在更新 Codex Pilot。将保留模板和对话配置。",
             "Updating Codex Pilot. Your templates and conversation settings will be kept.");
@@ -251,77 +266,49 @@ internal sealed class Setup
     }
     async Task Scan()
     {
-        Busy(true); Error("");
-        Primary.Content = T("检查中…","Checking…");
-        Other.Content = T("重新检测","Check again");
+        Busy(true); Error(""); prepared = false;
+        Primary.Content = T("正在准备…", "Preparing…");
+        Other.Content = T("取消","Cancel");
         Remove.Visibility = Installed ? Visibility.Visible : Visibility.Collapsed;
         Remove.Content = T("卸载","Uninstall");
-        py = await Task.Run(() => Probe(true));
-        node = await Task.Run(() => Probe(false));
-        Text("PyState").Text = py.Length > 0 ? py : T("需要安装或更新","Install or update");
-        Text("NodeState").Text = node.Length > 0 ? node : T("需要安装或更新","Install or update");
-        if (py.Length == 0 || node.Length == 0)
-        {
-            Primary.Content = T("安装缺少的组件","Get dependencies");
-            Text("Details").Text = T("确认后可通过 WinGet 安装缺少的组件。已有其他版本时，请确保 PATH 中优先使用兼容版本。",
-                "With your approval, WinGet can install missing tools. If multiple versions exist, put a supported version first on PATH.");
-        }
-        else
-        {
-            Primary.Content = Installed ? T("更新或修复","Update or repair") : T("安装","Install");
-            Other.Content = T("取消","Cancel");
-            Text("Details").Text = T("请先退出旧版控制台。需已登录的 Codex。安装不会自动信任钩子，运行任务会消耗 Codex 配额。",
-                "Exit any running controller first. Sign in to Codex before use. Setup does not approve hook trust. Running tasks uses your Codex quota.");
-        }
-        Busy(false);
-    }
-
-    async Task Dependencies()
-    {
-        string winget = Find("winget.exe");
-        string[] ids = { py.Length == 0 ? "Python.Python.3.12" : "", node.Length == 0 ? "OpenJS.NodeJS.LTS" : "" };
-        string names = string.Join("  ", ids).Trim();
-        if (winget.Length == 0)
-        {
-            if (Confirm(T("未找到 WinGet。要打开所需组件的官方下载页吗？\n","WinGet was not found. Open the official download pages?\n") + names))
-            {
-                if (py.Length == 0) Process.Start("https://www.python.org/downloads/windows/");
-                if (node.Length == 0) Process.Start("https://nodejs.org/en/download/");
-            }
-            return;
-        }
-        if (!Confirm(T("通过 WinGet 下载并安装以下组件吗？请按安装窗口提示完成，可能需要管理员权限。\n",
-            "Download and install these tools with WinGet? Follow the installer prompts. Administrator approval may be requested.\n") + names)) return;
-        Busy(true);
-        Primary.Content = T("等待安装…","Installing…");
-        string error = "";
+        Text("PyState").Text = Text("NodeState").Text = T("校验中", "Checking");
+        Text("Details").Text = T("正在验证安装包内的组件，不会下载或安装系统环境。",
+            "Checking the included components offline. No system runtime will be installed.");
         try
         {
-            foreach (string id in ids)
-            {
-                if (id.Length == 0) continue;
-                var psi = new ProcessStartInfo(winget, "install --exact --source winget --id " + id + " --interactive") {
-                    UseShellExecute = false, CreateNoWindow = false };
-                using (var child = Process.Start(psi))
-                {
-                    await Task.Run(() => child.WaitForExit());
-                    if (child.ExitCode != 0) throw new Exception(id + " (" + child.ExitCode + ")");
-                }
-            }
+            Cleanup(stage);
+            stage = Path.Combine(Path.GetTempPath(), "CodexPilot-" + Guid.NewGuid().ToString("N"));
+            await Task.Run(() => { Extract(stage); VerifyRuntime(stage); });
+            prepared = true;
+            Text("PyState").Text = T("已内置  ·  3.14.11", "Included  ·  3.14.11");
+            Text("NodeState").Text = T("已内置  ·  24.24.0", "Included  ·  24.24.0");
+            Primary.Content = Installed ? T("更新或修复", "Update or repair") : T("安装", "Install");
+            Text("Details").Text = T("无需另装 Python 或 Node.js，不改系统环境变量。请先退出旧版 Pilot。使用前需要登录 Codex。",
+                "No separate Python or Node.js setup. System PATH stays unchanged. Exit Pilot first. Sign in to Codex before use.");
         }
-        catch (Exception ex) { error = T("组件安装未完成。", "Dependency install did not complete. ") + ex.Message; }
-        Environment.SetEnvironmentVariable("PATH", Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine) +
-            ";" + Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User));
-        await Scan();
-        if (error.Length > 0) Error(error);
-        else if (py.Length == 0 || node.Length == 0)
-            Error(T("请重新打开安装器，确认 python.exe 和 node.exe 已加入 PATH。", "Reopen Setup and check that python.exe and node.exe are on PATH."));
+        catch (Exception ex)
+        {
+            Primary.Content = T("重新检查", "Try again");
+            Text("PyState").Text = Text("NodeState").Text = T("未就绪", "Not ready");
+            Text("Details").Text = T("请检查磁盘空间，或重新下载完整安装包。", "Check available disk space or download Setup again.");
+            Error(ex.GetBaseException().Message);
+        }
+        finally { Busy(false); }
     }
 
     static void Cleanup(string stage)
     {
+        if (string.IsNullOrEmpty(stage)) return;
         try
         {
+            string dir = Path.Combine(stage, "runtime");
+            if (Directory.Exists(dir) && (File.GetAttributes(dir) & FileAttributes.ReparsePoint) == 0)
+            {
+                foreach (string name in PythonFiles) File.Delete(Path.Combine(dir, name));
+                File.Delete(Path.Combine(dir, "node.exe"));
+                File.Delete(Path.Combine(dir, "NODE-LICENSE.txt"));
+                Directory.Delete(dir);
+            }
             foreach (string item in Payload)
             {
                 string path = Path.Combine(item.StartsWith("ralph-", StringComparison.Ordinal) ?
@@ -336,7 +323,7 @@ internal sealed class Setup
     }
     async Task Deploy(bool remove)
     {
-        string stage = Path.Combine(Path.GetTempPath(), "CodexPilot-" + Guid.NewGuid().ToString("N"));
+        if (!prepared) return;
         Busy(true); Error("");
         try
         {
@@ -346,11 +333,10 @@ internal sealed class Setup
                 using (proc)
                     if (proc.SessionId == session && !proc.HasExited)
                         throw new InvalidOperationException(T("请先停止守护并退出已打开的控制台，再重试。", "Stop the guard and close the running controller before retrying."));
-            Extract(stage);
             if (!remove) Shortcut(stage, InstallDir);
-            string python = Find("python.exe");
+            string python = Path.Combine(stage, "runtime", "python.exe");
             string command = "-I -B \"" + Path.Combine(stage,"pilot_deploy.py") + (remove ? "\" --remove" : "\" --install");
-            await Task.Run(() => Run(python, command, 90000, stage));
+            await Task.Run(() => Run(python, command, 180000, stage));
             removed = remove; complete = true;
             Text("Intro").Text = remove ? T("卸载完成。对话、模板和设置均已保留。", "Removed. Your conversations, presets and settings were kept.") :
                 T("安装完成。双击桌面的 Codex Pilot 即可打开，只有手动启动守护才会自动续跑。",
@@ -362,7 +348,7 @@ internal sealed class Setup
             Remove.Visibility = Visibility.Collapsed;
         }
         catch (Exception ex) { Error(T("操作未完成。\n","Setup did not finish.\n") + ex.GetBaseException().Message); }
-        finally { Cleanup(stage); Busy(false); }
+        finally { Busy(false); }
     }
 
     [STAThread]

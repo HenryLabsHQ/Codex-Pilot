@@ -96,7 +96,7 @@ queue.commit()
 db.close()
 queue.close()
 ";
-        var created = Commands.RunAsync("python.exe", 10000, "-I", "-c", python, home).Result;
+        var created = Commands.RunAsync(Commands.Tool("python.exe"), 10000, "-I", "-c", python, home).Result;
         Check(created.Ok, "SQLite fixtures failed: " + created.Error);
     }
 
@@ -162,6 +162,8 @@ queue.close()
         var owned = Field<Process>(c, "daemon");
         Check(owned != null && !owned.HasExited && owned.Id == Json.Deserialize<DaemonPidInfo>(File.ReadAllText(PidPath)).pid,
             "PID ownership mismatch");
+        Check(cfg.runId == Json.Deserialize<DaemonPidInfo>(File.ReadAllText(PidPath)).runId,
+            "Guard reported startup before registration.");
         Check(UI<TextBlock>(c,"GuardText").Text.Contains("停止"), "Guard UI did not update");
         return cfg.runId;
     }
@@ -234,13 +236,23 @@ queue.close()
             Check(!Read().enabled && !File.Exists(PidPath) && Field<Process>(c,"daemon") == null, "Guard didn't stop.");
             string second = Start(c);
             Check(first != second, "Guard reused its run identifier");
+            c.RecordInterruptedExit(new InvalidOperationException("private exception text"));
             c.CleanupOnExit();
+            Check(File.ReadAllText(Path.Combine(home,"hooks","pilot-interrupted.txt")) == "APPLICATION",
+                "Missing anonymous failure marker");
+            Check(!File.ReadAllText(Path.Combine(home,"hooks","ralph-loop.log")).Contains("private exception text"),
+                "Exception details must remain private");
             Check(!Read().enabled && !File.Exists(PidPath) && Field<Process>(c,"daemon") == null, "Guard survived a simulated dispatcher failure.");
             c.Window.Close();
             Check(!Read().enabled && !File.Exists(PidPath) && Field<Process>(c,"daemon") == null, "Guard survived closing.");
             CheckCalls(2);
             Console.WriteLine("PASS real Node daemon start, stop, fresh run id and close-to-stop without automatic sends");
             var single = Read();
+            var afterFailure = new Controller(home, false);
+            afterFailure.ShowPreviousExit();
+            Check(!Read().enabled && UI<Border>(afterFailure,"GuardNotice").Visibility == Visibility.Visible &&
+                !File.Exists(Path.Combine(home, "hooks", "pilot-interrupted.txt")), "Unclean exit not reported once");
+            afterFailure.Window.Close();
             foreach (var t in single.threads.Values) t.enabled = false;
             File.WriteAllText(ConfigPath, Json.Serialize(single), Utf8);
             c = new Controller(home,true);

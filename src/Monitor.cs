@@ -17,6 +17,46 @@ namespace CodexRalphController
             public string code { get; set; }
             public int failures { get; set; }
         }
+        bool interruptedOnOpen, sessionEnding, previousExitShown;
+        string FailureFile { get { return Path.Combine(hooks, "pilot-interrupted.txt"); } }
+
+        // ReadConfig notices an abandoned run after a forced termination.
+        // Managed exceptions can still clear enabled in the finally block.
+        internal void RecordInterruptedExit(Exception error)
+        {
+            if (!cfg.enabled || closing) return;
+            string kind = error is OutOfMemoryException ? "MEMORY" : "APPLICATION";
+            try
+            {
+                Directory.CreateDirectory(hooks);
+                File.WriteAllText(FailureFile, kind, new UTF8Encoding(false));
+                RecoveryLog("PILOT_FAULT_" + kind);
+            }
+            catch { }
+        }
+        internal void ShowPreviousExit()
+        {
+            if (closing || previousExitShown || cfg.enabled || starting) return;
+            bool marker = File.Exists(FailureFile);
+            if (!interruptedOnOpen && !marker) return;
+            string reason = T("上次守护未正常结束。", "The previous monitoring session ended unexpectedly. ");
+            try
+            {
+                if (marker && new FileInfo(FailureFile).Length <= 32 && File.ReadAllText(FailureFile) == "MEMORY")
+                    reason = T("上次守护遇到内存不足。", "Pilot ran out of memory while monitoring. ");
+                var registration = json.Deserialize<DaemonPidInfo>(File.ReadAllText(PidFile));
+                var beat = json.Deserialize<MonitorHeartbeat>(File.ReadAllText(Path.Combine(hooks, "ralph-health.json")));
+                if (registration != null && beat != null && registration.pid == beat.pid && beat.pid > 0 &&
+                    registration.runId == cfg.runId && !string.IsNullOrEmpty(cfg.runId) && beat.at > 0 && beat.at <= Clock)
+                    reason += T("最后心跳 ", "Last heartbeat ") + LocalTime(beat.at) + T("。", ". ");
+            }
+            catch { /* Do not guess the cause if the last heartbeat is missing. */ }
+            GuardNotice(reason + T("当前已暂停。点击「启动守护」才会继续。",
+                "Monitoring is off. Choose Start monitoring to resume."));
+            previousExitShown = true;
+            RecoveryLog("PILOT_INTERRUPTED");
+            if (marker) try { File.Delete(FailureFile); } catch { }
+        }
         readonly Queue<long> restarts = new Queue<long>();
         long nextRetry, lastCheck, checkpoint, runSince, priorDuration;
         bool restarting;
@@ -77,10 +117,11 @@ namespace CodexRalphController
         Process LaunchMonitor()
         {
             var info = new ProcessStartInfo {
-                FileName = "node",
+                FileName = Commands.Tool("node.exe"),
                 Arguments = "\"" + Path.Combine(hooks, "ralph-daemon.mjs") + "\" --parent-pid " + Process.GetCurrentProcess().Id,
                 UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = hooks
             };
+            Commands.CleanEnvironment(info);
             if (LocalDesktop) info.EnvironmentVariables["CODEX_PILOT_DESKTOP"] =
                 System.Reflection.Assembly.GetExecutingAssembly().Location;
             return Process.Start(info);
@@ -100,6 +141,7 @@ namespace CodexRalphController
         {
             try
             {
+                Directory.CreateDirectory(hooks);
                 File.AppendAllText(Path.Combine(hooks, "ralph-loop.log"),
                     "[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)
                     + "] " + code + "\n", new UTF8Encoding(false));
@@ -218,7 +260,7 @@ namespace CodexRalphController
             {
                 case "restart": return T("守护进程已退出，正在尝试恢复。","The monitor exited. Retrying.");
                 case "silent": return T("守护心跳超过 105 秒未更新。请检查后台进程，未重复发送。","No heartbeat for 105 seconds. Check the monitor. No extra prompt sent.");
-                case "python": return T("找不到 Python，请检查安装和 PATH。","Python was not found. Check your PATH.");
+                case "python": return T("找不到内置 Python，请用安装包修复。", "Bundled Python is missing. Run Setup to repair.");
                 case "timeout": return T("读取对话超时，正在重试。","Thread check timed out. Retrying.");
                 case "format": return T("对话快照格式异常，请检查 Codex 版本。","Unexpected thread data. Check the Codex version.");
                 case "state": return T("守护记录读取失败，已保留原文件。","Cannot read monitoring state. Original file preserved.");

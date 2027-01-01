@@ -47,12 +47,12 @@
       <StackPanel>
         <DockPanel Margin="0,0,0,12">
           <TextBlock DockPanel.Dock="Right" Name="PyState" Foreground="#626266"/>
-          <TextBlock Text="Python 3.9+" FontWeight="SemiBold"/>
+          <TextBlock Text="Python" FontWeight="SemiBold"/>
         </DockPanel>
         <Border Height="1" Background="#ECECEF"/>
         <DockPanel Margin="0,12,0,0">
           <TextBlock DockPanel.Dock="Right" Name="NodeState" Foreground="#626266"/>
-          <TextBlock Text="Node.js 18+" FontWeight="SemiBold"/>
+          <TextBlock Text="Node.js" FontWeight="SemiBold"/>
         </DockPanel>
       </StackPanel>
     </Border>

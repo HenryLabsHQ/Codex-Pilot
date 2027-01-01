@@ -84,8 +84,8 @@ namespace CodexRalphController
                 bool scripts = new[] { "ralph-daemon.mjs", "ralph-queue-relay.mjs", "ralph-helper.py" }
                     .All(n => File.Exists(Path.Combine(hooks,n)));
                 var inspect = LocalDesktop ? Task.Run(() => NativeContinue.InspectWindow()) : Task.FromResult(0);
-                var python = Commands.RunAsync("python.exe", 15000, "-I", "-B", Helper, "preflight");
-                var node = Commands.RunAsync("node.exe", 5000, "--version");
+                var python = Commands.RunAsync(Commands.Tool("python.exe"), 15000, "-I", "-B", Helper, "preflight");
+                var node = Commands.RunAsync(Commands.Tool("node.exe"), 5000, "--version");
                 var desktop = await Task.WhenAny(inspect, Task.Delay(2400));
                 int windows = desktop == inspect ? await inspect : 0;
                 var result = await python;
@@ -98,8 +98,8 @@ namespace CodexRalphController
                 bool cli = Commands.ResolveCodex(cfg.codexExe).Length != 0;
                 AddCheck(T("运行环境", "Runtime"),
                     !scripts ? T("守护脚本不全，请重新安装。", "Repair missing scripts with the installer.") :
-                    !pyOk ? T("检查 Python 3.9+ 和辅助脚本。", "Check Python 3.9+ and the helper.") :
-                    !nodeOk ? T("需要 Node.js 18 或以上。", "Install Node.js 18 or later.") : T("Python、Node.js 和脚本可用", "Python, Node.js and scripts ready"),
+                    !pyOk ? T("请用安装包修复 Python 和辅助脚本。", "Run Setup to repair the Python runtime and helper.") :
+                    !nodeOk ? T("请用安装包修复 Node.js。", "Run Setup to repair the Node.js runtime.") : T("运行组件和脚本可用", "Runtimes and scripts ready"),
                     scripts && pyOk && nodeOk, true);
                 AddCheck(T("Codex 程序", "Codex CLI"), cli ? T("已找到程序", "Executable found") :
                     T("未找到 Codex，请检查安装。", "Check the Codex installation."), cli, true);

@@ -78,6 +78,12 @@ namespace CodexRalphController
                 case "PAUSE_MAX_LOOPS": return T("已达轮数上限", "Turn limit reached");
                 case "PAUSE_NEEDS_INPUT": return T("等待你的回复或确认", "Waiting for input or approval");
                 case "PAUSE_QUEUE_FAILED": case "QUEUE_FAILED": return T("提交未确认，请先检查队列", "Unconfirmed submission · check queue");
+                case "PILOT_INTERRUPTED": return T("上次守护异常结束，重新打开后保持暂停", "Unclean exit detected · monitoring stays off");
+                case "PILOT_FAULT_MEMORY": return T("守护时内存不足", "Out of memory during monitoring");
+                case "PILOT_FAULT_APPLICATION": return T("主程序遇到异常", "Application error");
+                case "PILOT_WINDOWS_EXIT": return T("Windows 会话结束", "Windows session ended");
+                case "PILOT_UPDATE_EXIT": return T("为安装更新退出", "Closed to update");
+                case "PILOT_CLEAN_EXIT": return T("正常退出", "Pilot closed normally");
                 case "DAEMON_STARTED": return T("守护进程启动", "Monitor started");
                 case "DAEMON_STOPPED": case "MONITOR_STOPPED": return T("守护已停止", "Monitoring stopped");
                 case "DAEMON_CHECK_RECOVERED": return T("检查恢复正常", "Checks resumed");

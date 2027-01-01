@@ -20,6 +20,25 @@ namespace CodexRalphController
 
     internal static class Commands
     {
+        // Installed builds use their own runtime even if PATH contains a Store alias,
+        // an unrelated executable or no development tools at all.
+        internal static string Tool(string name)
+        {
+            if (name != "python.exe" && name != "node.exe") throw new ArgumentException("Unexpected runtime.");
+            string dir = Path.GetDirectoryName(typeof(Commands).Assembly.Location);
+            string local = Path.Combine(dir, "runtime", name);
+            return File.Exists(Path.Combine(dir, "pilot-install.json")) || Directory.Exists(Path.Combine(dir, "runtime")) ||
+                string.Equals(dir, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "Programs", "CodexPilot"), StringComparison.OrdinalIgnoreCase) ? local : name;
+        }
+        internal static void CleanEnvironment(ProcessStartInfo info)
+        {
+            info.EnvironmentVariables.Remove("NODE_OPTIONS");
+            info.EnvironmentVariables.Remove("NODE_PATH");
+            info.EnvironmentVariables.Remove("PYTHONHOME");
+            info.EnvironmentVariables.Remove("PYTHONPATH");
+        }
+
         private static CommandResult Failure(string reason, int code = -1)
         {
             return new CommandResult { Ok = false, Output = "", Error = reason, ExitCode = code };
@@ -112,6 +131,7 @@ namespace CodexRalphController
                     RedirectStandardOutput = true, RedirectStandardError = true,
                     StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
                 };
+                if (exe == Tool("python.exe") || exe == Tool("node.exe")) CleanEnvironment(info);
                 using (var process = Process.Start(info))
                 {
                     if (process == null) return Failure(Language.Pick("进程未能启动。", "The process could not start."));

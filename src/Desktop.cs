@@ -179,7 +179,7 @@ namespace CodexRalphController
                     tray.MouseClick += (s,e) => { if (e.Button == Forms.MouseButtons.Left) Restore(); };
                     tray.BalloonTipClicked += (s,e) => { Restore(); N<RadioButton>("LogsTab").IsChecked = true; };
                     tray.Visible = true;
-                    Application.Current.SessionEnding += (s,e) => { exitRequested = true; };
+                    Application.Current.SessionEnding += (s,e) => { sessionEnding = exitRequested = true; };
                 }
                 catch { DisposeTray(); }
             }
@@ -209,9 +209,9 @@ namespace CodexRalphController
                 available ? T("点 × 后继续守护。点击托盘图标重新打开，右键可停止或退出。",
                 "Keep monitoring after closing the window. Click the tray icon to reopen, or right-click to stop or quit.") :
                 T("系统托盘不可用，关闭将退出。", "Tray unavailable. Closing will quit."), available);
-            Option("RepairMonitor", prefs.recoverMonitor, T("守护进程退出后自动恢复", "Restart a failed monitor"),
-                T("只恢复你已启动的守护。10 分钟内最多尝试 3 次，手动停止后不重启。",
-                "Only after you start monitoring. Up to three attempts in ten minutes. A manual stop stays stopped."), true);
+            Option("RepairMonitor", prefs.recoverMonitor, T("后台守护进程退出后自动恢复", "Restart a failed monitor"),
+                T("仅限 Pilot 仍打开时，10 分钟最多 3 次。主程序退出后，下次只提醒，不自动启动。",
+                "Only while Pilot is open. Up to three attempts in ten minutes. Reopening Pilot never starts monitoring."), true);
             Option("NetworkRecovery", prefs.networkRecovery, T("断线和排队恢复", "Connection and queue recovery"),
                 T("自动处理断线、已恢复的额度和 Pilot 排队未启动的任务。左下角的「暂停后强制继续」可单独设置。",
                 "Handle lost connections, cleared limits and stuck Pilot queues. Configure Force resume separately in the sidebar."), true);
