@@ -13,9 +13,9 @@ using System.Windows.Controls;
 using System.Windows.Markup;
 
 [assembly: AssemblyTitle("Codex Pilot Setup")]
-[assembly: AssemblyVersion("2.1.0.7")]
+[assembly: AssemblyVersion("2.1.0.8")]
 [assembly: AssemblyCompany("HenryLabsHQ")]
-[assembly: AssemblyInformationalVersion("2.1.0-beta.7")]
+[assembly: AssemblyInformationalVersion("2.1.0-beta.8")]
 [assembly: AssemblyDescription("Per-user installer for Codex Pilot")]
 
 internal sealed class Setup

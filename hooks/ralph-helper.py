@@ -602,11 +602,13 @@ def queue_status(item, state, tail, now, thread, cfg):
                    and hashlib.sha256(tail["lastAssistantMessage"].encode("utf8", "replace")).hexdigest()
                    == state.get("event"))
     wake = as_dict(state.get("queueWake"))
+    matching = wake.get("turn") == tail["lastTurnId"] and wake.get("key") == key
+    check = wake.get("checkId") if matching else ""
     return dict(queueKey=key, queueCount=item.get("queueCount", 0), queueSince=created,
                 queueOwned=owned or old, queueLegacy=old,
                 queueUnconfirmed=bool(same and not item and now - accepted >= 45000),
-                queueWakeState=wake.get("status", "") if wake.get("turn") == tail["lastTurnId"]
-                and wake.get("key") == key else "")
+                pauseCheckKey=check or "", pauseCheckAt=(count(wake.get("at")) or 0) if check else 0,
+                queueWakeState=wake.get("status", "") if matching else "")
 
 
 def thread_records(limit, selected, only):
@@ -891,6 +893,38 @@ def list_threads(limit=40, only=None, watch=False, track=False):
     return rows
 
 
+def valid_pause_check(cfg, thread, state, row, pending):
+    """Recheck both authority and activity every time the UI helper asks, including just before Invoke."""
+    now = int(time.time() * 1000)
+    p = as_dict(thread.get("pauseRequest"))
+    wake = as_dict(state.get("queueWake"))
+    automatic = p.get("automatic")
+    if (not re.fullmatch(r"[a-f0-9]{32}", str(p.get("key", ""))) or
+            p.get("key") != pending.get("checkId") or p.get("key") != wake.get("checkId") or
+            wake.get("status") != "checking" or wake.get("turn") != row["lastTurnId"] or
+            p.get("run") != cfg["runId"] or p.get("turn") != row["lastTurnId"] or
+            p.get("status") != row["status"] or p.get("stamp") != row["lastEventTime"] or
+            p.get("activity") != row["lastActivityAt"] or pending.get("activity") != row["lastActivityAt"] or
+            p.get("queueKey") != row["queueKey"] or pending.get("queueKey") != row["queueKey"] or
+            not now < (count(p.get("until")) or 0) <= now + 120000 or type(automatic) is not bool or
+            (automatic and cfg.get("forceContinue") is not True) or row["sleepUntil"] > now or
+            row["queueUnconfirmed"] or state.get("pending") or state.get("nativePending") or
+            state.get("networkClicked") == row["lastTurnId"]):
+        return False
+    if row["status"] == "running":
+        if (row["lastEventType"] != "task_started" or row["pauseReason"] or
+                not 0 < row["lastActivityAt"] <= now - (3000 if automatic else 0)):
+            return False
+    elif (row["status"] != "aborted" or row["lastEventType"] != "turn_aborted" or
+          row["pauseReason"] != "interrupted" or state.get("pauseTurn") != row["lastTurnId"] or
+          (automatic and cfg.get("forceInterrupted") is not True)):
+        return False
+    if pending["action"] == "checkQueue":
+        return bool(row["queued"] and row["queueKey"] and row["queueCount"] == 1 and
+                    (not automatic or cfg.get("forceInterrupted") is True or row["queueOwned"]))
+    return not row["queued"] and not row["queueCount"] and not row["queueKey"]
+
+
 def native_target(token):
     """Issue a short-lived UI permit only for the exact turn and action reserved by this guard."""
     if not re.fullmatch(r"[a-f0-9-]{36}", token):
@@ -922,7 +956,11 @@ def native_target(token):
                 or row["queueUnknown"] or row["approvalRequired"] or row["stopPhraseHit"]
                 or (row["quotaLimited"] and not quota)):
             return {}
-        if action == "visit":
+        if action in ("checkTurn", "checkQueue"):
+            if ((limit and row["loopCount"] >= limit) or row["quotaLimited"] or
+                    not valid_pause_check(cfg, thread, state, row, pending)):
+                return {}
+        elif action == "visit":
             if (not row["queueOwned"] or row["queueKey"] != pending.get("queueKey") or
                     row["status"] != "idle" or row["lastEventType"] != "task_complete" or
                     row["pauseReason"] or row["recoveryOnly"] or not row["networkRecovery"] or

@@ -212,9 +212,9 @@ namespace CodexRalphController
             Option("RepairMonitor", prefs.recoverMonitor, T("守护进程退出后自动恢复", "Restart a failed monitor"),
                 T("只恢复你已启动的守护。10 分钟内最多尝试 3 次，手动停止后不重启。",
                 "Only after you start monitoring. Up to three attempts in ten minutes. A manual stop stays stopped."), true);
-            Option("NetworkRecovery", prefs.networkRecovery, T("原生「继续」恢复", "Resume with native Continue"),
-                T("允许切换对话，恢复断线、仅异常模式下的额度暂停，或打开 Pilot 排队未启动的对话。不会自动重启手动中断。",
-                "Allow switching chats for disconnects, cleared limits in Recovery only, and Pilot’s stalled queue. Interruptions require confirmation."), true);
+            Option("NetworkRecovery", prefs.networkRecovery, T("断线和排队恢复", "Connection and queue recovery"),
+                T("自动处理断线、已恢复的额度和 Pilot 排队未启动的任务。左下角的「暂停后强制继续」可单独设置。",
+                "Handle lost connections, cleared limits and stuck Pilot queues. Configure Force resume separately in the sidebar."), true);
             Option("DesktopNotify", prefs.notifications, T("Windows 通知", "Windows notifications"),
                 T("完成、暂停、恢复或长时间无活动时提醒。通知不含对话名称或指令。",
                 "Notify on completion, pause, recovery or inactivity. Names and prompts stay private."), available);
@@ -325,7 +325,9 @@ namespace CodexRalphController
                 bool existed = prior.TryGetValue(row.id, out before);
                 prior[row.id] = next;
                 if (existed && before == next) continue;
-                if (next == "stale") Notify(T("有对话已 15 分钟无活动，请在 Codex 查看。", "No activity for 15 minutes. Check the thread in Codex."));
+                if (next == "stale") Notify(cfg.forceContinue ?
+                    T("有对话已 15 分钟无活动，正在自动核对暂停状态。", "No activity for 15 minutes. Checking pause status.") :
+                    T("有对话已 15 分钟无活动，可点「检查并继续」。", "No activity for 15 minutes. Use Check & resume."));
                 else if (next == "queue_waiting" || next == "queue_unconfirmed")
                     Notify(T("有对话尚未启动，请查看 Codex 原队列。", "A thread has not started. Review the queue in Codex."));
                 else if (!existed) continue;

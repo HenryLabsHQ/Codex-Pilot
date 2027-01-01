@@ -36,7 +36,11 @@ namespace CodexRalphController
             };
             Click("ThreadUsage", () => N<RadioButton>("UsageTab").IsChecked = true);
             Click("SortUsage", () => { sortByUsage = !sortByUsage; UpdateUsage(); });
-            Click("ResumeThread", ResumeThread);
+            Click("ResumeThread", async () => {
+                var row = rows.FirstOrDefault(r=>r.id == current);
+                if (row != null && row.status == "running") await CheckPaused(false, row.id);
+                else ResumeThread();
+            });
             N<RadioButton>("UsageTab").Checked += (s, e) =>
             {
                 Show("LogPage", false);
@@ -284,22 +288,27 @@ namespace CodexRalphController
             B("ThreadUsage").Content = r.totalTokens.HasValue ? Compact(r.totalTokens) + " tokens" : T("暂无用量", "No usage data");
             B("ThreadUsage").ToolTip = UsageDetails(r);
             L("ThreadMeta").ToolTip = L("ThreadMeta").Text;
-            bool resume = cfg.enabled && Picked(r.id) && CanResume(r);
+            bool inspect = cfg.enabled && Picked(r.id) && r.status == "running" && !r.approvalRequired &&
+                !Sleeping(r) && !r.queueUnknown && !r.quotaLimited && !string.IsNullOrEmpty(r.lastTurnId);
+            bool resume = cfg.enabled && Picked(r.id) && (CanResume(r) || inspect);
             Show("ResumeThread", resume);
             if (resume)
             {
                 Show("WakeOne", false);
-                B("ResumeThread").Content = r.status == "aborted" ?
+                B("ResumeThread").Content = inspect ? T("检查并继续", "Check & resume") : r.status == "aborted" ?
                     (r.queued ? T("恢复原队列", "Resume queue") : T("继续一次", "Resume once")) :
                     r.networkError || r.nativeQuota ? T("原地继续", "Continue") :
                     WaitingForQuota(r) ? T("重试一次", "Retry once") : T("恢复守护", "Resume");
-                B("ResumeThread").ToolTip = r.status == "aborted" ?
+                B("ResumeThread").ToolTip = inspect ? T("核对这条对话的实际状态。只有暂停且能继续时才会操作。",
+                    "Check this chat in Codex. Only act if it is paused and Continue is available.") : r.status == "aborted" ?
                     T("只在你确认后恢复当前对话一次，不会重复发送指令。", "Resume this thread once after confirmation, without resending.") :
                     r.networkError || r.nativeQuota ?
                     T("重新检查并点击 Codex 的「继续」，不会发送模板。", "Check again and use Continue without sending a prompt.") : null;
                 var key = cfg.threads[r.id].resumeKey;
-                B("ResumeThread").IsEnabled = ready && !sending && (string.IsNullOrEmpty(key) || r.resumeKey == key ||
-                    (r.status == "aborted" && cfg.threads[r.id].resumeUntil <= Clock));
+                B("ResumeThread").IsEnabled = ready && !sending && !scanning && !AwaitingCheck(r) &&
+                    (inspect ? CanCheckPause(r,false) : (string.IsNullOrEmpty(key) || r.resumeKey == key ||
+                    (r.status == "aborted" && cfg.threads[r.id].resumeUntil <= Clock)));
+                ToolTipService.SetShowOnDisabled(B("ResumeThread"), true);
             }
             bool limit = WaitingForQuota(r);
             if (r.status == "error") Show("WakeOne", false);

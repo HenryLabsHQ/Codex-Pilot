@@ -8,8 +8,24 @@ namespace CodexRalphController
         public string prompt { get; set; }
     }
 
+    // One desktop check, bound to the exact observed turn and queue.
+    // Keep it separate from resumeKey, which also authorizes saved prompts.
+    public class PauseRequest
+    {
+        public string key { get; set; }
+        public string run { get; set; }
+        public string turn { get; set; }
+        public string stamp { get; set; }
+        public string status { get; set; }
+        public long activity { get; set; }
+        public string queueKey { get; set; }
+        public long until { get; set; }
+        public bool automatic { get; set; }
+    }
+
     public class ThreadConfig
     {
+        public PauseRequest pauseRequest { get; set; }
         public string group { get; set; }
         public string resumeErrorTurn { get; set; }
         public string resumeInterruptedTurn { get; set; }
@@ -33,7 +49,11 @@ namespace CodexRalphController
         {
             autoComplete = true;
             stallLimit = 3;
+            forceIntervalSeconds = 30;
         }
+        public bool forceContinue { get; set; }
+        public bool forceInterrupted { get; set; }
+        public int forceIntervalSeconds { get; set; }
         public bool autoComplete { get; set; }
         public bool recoveryOnly { get; set; }
         public List<string> groups { get; set; }
@@ -95,6 +115,9 @@ namespace CodexRalphController
         public long queueSince { get; set; }
         public string queueKey { get; set; }
         public string queueWakeState { get; set; }
+        public string pauseCheckKey { get; set; }
+        public long pauseCheckAt { get; set; }
+        public string lastEventType { get; set; }
         public bool stopPhraseHit { get; set; }
         public string status { get; set; }
         public string lastTurnId { get; set; }

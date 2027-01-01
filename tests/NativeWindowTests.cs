@@ -97,6 +97,12 @@ internal static class NativeWindowTests
             string t = title;
             panel.Children.Add(Make(t, "x sidebar-item", () => go(t)));
         }
+        var activeItem = Make("Active", "x sidebar-item", () => wrong++);
+        var spinner = new System.Windows.Controls.Primitives.StatusBar();
+        AutomationProperties.SetName(spinner,"Working");
+        spinner.Items.Add("Working");
+        activeItem.Content = spinner;
+        panel.Children.Add(activeItem);
         panel.Children.Add(text);
         panel.Children.Add(queue);
         rail.Children.Add(new TextBlock { Text = "由于你中断了当前响应，队列已暂停" });
@@ -106,7 +112,8 @@ internal static class NativeWindowTests
         panel.Children.Add(new GroupBox { Content = bar });
         bar.Children.Add(edit);
         bar.Children.Add(Make("Continue", "other", () => wrong++));
-        bar.Children.Add(Make("Send", "size-token-button-composer", () => wrong++));
+        var sendButton = Make("Send", "size-token-button-composer", () => wrong++);
+        bar.Children.Add(sendButton);
         bar.Children.Add(Make("继续", "size-token-button-composer", () => {
             if (active == "Interrupted" || active == "Network") continued++; else wrong++;
         }));
@@ -129,6 +136,24 @@ internal static class NativeWindowTests
                 Check(r == 0 && active == "Original" && continued == 1 && wrong == 0, "One-shot resume failed. Code " + r);
                 r = await Attempt(handle, "Network", "network", false);
                 Check(r == 0 && active == "Original" && continued == 2 && wrong == 0, "Network recovery failed. Code " + r);
+                var scan = await Task.Run(() => NativeContinue.ScanSidebar(new[] {"Interrupted","Paused","Missing","Active"},
+                    () => AutomationElement.FromHandle(handle)));
+                Check(scan["Interrupted"] == "check" && scan["Missing"] == "title", "Sidebar did not distinguish a missing thread.");
+                Check(scan["Active"] == "active", "A processing indicator was missed.");
+                r = await Attempt(handle, "Active", "checkTurn", false);
+                Check(r == 17 && active == "Original" && wrong == 0, "Active thread was opened or resumed.");
+                r = await Attempt(handle, "Interrupted", "checkTurn", false);
+                Check(r == 17 && active == "Original" && continued == 2 && wrong == 0, "Enabled Send was not respected.");
+                sendButton.IsEnabled = false;
+                r = await Attempt(handle, "Interrupted", "checkTurn", false);
+                Check(r == 0 && active == "Original" && continued == 3 && wrong == 0, "Stale-running check missed native Continue. Code " + r);
+                r = await Attempt(handle, "Paused", "checkQueue", false);
+                Check(r == 0 && active == "Original" && resumed == 2 && wrong == 0, "Pause check used the wrong Continue.");
+                r = await Attempt(handle, "Paused", "checkTurn", false);
+                Check(r == 14 && active == "Original" && resumed == 2 && continued == 3 && wrong == 0, "Unexpected queue was ignored.");
+                r = await Attempt(handle, "Interrupted", "checkTurn", true);
+                Check(r == 14 && active == "Original" && continued == 3 && wrong == 0, "Revoked check clicked Continue.");
+                Console.WriteLine("PASS sidebar scan, stale running records, Send blocker, separate queue and composer, revocation");
                 Console.WriteLine("PASS isolated window, draft and revocation, idle queue, two Continue buttons, interruption, network and return");
                 rc = 0;
             }

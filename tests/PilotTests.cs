@@ -341,7 +341,8 @@ internal static class PilotTests
             !NativeContinue.IsContinue("Send","size-token-button-composer") &&
             !NativeContinue.IsContinue("继续","message-action"), "Wrong native action selector.");
         a.pauseReason = "";
-        cfg.enabled = false;
+        // Stop through the controller. Change() replaces the in-memory config.
+        Click(w,"Guard");
         c.SetRows(new List<ThreadRow>{a});
         Check(!Control<Button>(w,"WakeChecked").IsEnabled && meta.Text.Contains("启动守护"), "Network pause offered batch send.");
         var option = Control<CheckBox>(w, "NetworkRecovery");
@@ -359,6 +360,73 @@ internal static class PilotTests
         Console.WriteLine("PASS pause labels, duplicate retry prevention, quota wait, interruption and approval state");
     }
 
+    static void ForceChecks()
+    {
+        Seed();
+        var c = new Controller(Home, false);
+        var w = c.Window;
+        var rows = Sample();
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        foreach (var r in rows)
+        {
+            r.status = "running"; r.lastTurnId = "turn-"+r.id; r.lastEventTime = "stamp";
+            r.lastEventType = "task_started"; r.lastActivityAt = now-300000;
+        }
+        c.SetRows(rows);
+        var toggle = Control<CheckBox>(w,"ForceContinue");
+        Check(toggle.IsChecked == false && Read().forceIntervalSeconds == 30 && !Read().enabled, "Upgrade silently enabled recovery");
+        Click(w,"EditForce");
+        Check(Control<RadioButton>(w,"ForcePeriodic").IsChecked == true && !Controller.ValidInterval(0) &&
+              !Controller.ValidInterval(4) && !Controller.ValidInterval(3600), "Unexpected interval");
+        Click(w,"ForceImmediate");
+        Click(w,"CancelForce");
+        Check(!Read().forceContinue && Read().forceIntervalSeconds == 30, "Cancel enabled recovery");
+        Click(w,"EditForce");
+        Click(w,"SaveForce");
+        Check(toggle.IsChecked == true && Read().forceIntervalSeconds == 30 && !Read().enabled, "Editing checks started monitoring");
+        Click(w,"EditForce");
+        Click(w,"ForceImmediate");
+        Click(w,"SaveForce");
+        Check(Read().forceIntervalSeconds == 3 && !Read().forceInterrupted, "Fast mode did not save safely");
+        Click(w,"Lang");
+        Check(Control<TextBlock>(w,"ForceLabel").Text.Contains("Force resume"), "Missing English label");
+        Click(w,"Lang");
+        var field = typeof(Controller).GetField("cfg", BindingFlags.NonPublic | BindingFlags.Instance);
+        var cfg = (RalphConfig)field.GetValue(c);
+        cfg.enabled = true; cfg.runId = "test";
+        c.SetRows(rows);
+        Check(Control<Button>(w,"WakeChecked").IsEnabled && Control<TextBlock>(w,"WakeCheckedLabel").Text.Contains("继续") &&
+            Control<Button>(w,"ResumeThread").IsEnabled, "Active monitor hid pause controls");
+        var a=rows[0];
+        Check(c.CanCheckPause(a,true) && !c.CanCheckPause(rows[2],true), "Wrong selection scope");
+        a.sleepUntil = now + 90000;
+        Check(!c.CanCheckPause(a,true) && !c.CanCheckPause(a,false), "Sleeping chat eligible");
+        a.sleepUntil = 0; a.approvalRequired = true;
+        Check(!c.CanCheckPause(a,true), "Approval ignored");
+        a.approvalRequired = false; a.status = "aborted"; a.lastEventType = "turn_aborted"; a.pauseReason = "interrupted";
+        Check(!c.CanCheckPause(a,true) && c.CanCheckPause(a,false), "Manual stop not preserved");
+        a.status = "running"; a.lastEventType = "task_started"; a.pauseReason = "";
+        c.ReadSidebar = names => new Dictionary<string,string> { {"Alpha","check"}, {"Gamma","active"}, {"Beta","check"} };
+        var priorContext = System.Threading.SynchronizationContext.Current;
+        System.Threading.SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(w.Dispatcher));
+        var task = c.CheckPaused(true,null);
+        var frame = new System.Windows.Threading.DispatcherFrame();
+        task.ContinueWith(t => w.Dispatcher.BeginInvoke(new Action(()=>frame.Continue=false)));
+        System.Windows.Threading.Dispatcher.PushFrame(frame);
+        System.Threading.SynchronizationContext.SetSynchronizationContext(priorContext);
+        task.GetAwaiter().GetResult();
+        var saved = Read();
+        var p = saved.threads[A].pauseRequest;
+        Check(p != null && p.automatic && p.turn == a.lastTurnId && p.activity == a.lastActivityAt && p.run == "test" &&
+              saved.threads[B].pauseRequest == null && saved.threads[C].pauseRequest == null &&
+              string.IsNullOrEmpty(saved.threads[A].resumeKey) && !c.CanCheckPause(a,true), "Unsafe or duplicate check");
+        toggle.IsChecked = false;
+        Check(!Read().forceContinue && Read().threads[A].pauseRequest == null && Read().presets[0].prompt == Prompt &&
+            Read().threads[A].prompt == Prompt && Read().enabled, "Turning off failed to revoke or rewrote prompts");
+        w.Close();
+        Console.WriteLine("PASS optional pause checks, intervals, active and interrupted states, exact selected scope, revocation and unchanged presets");
+    }
+
     [STAThread]
     public static int Main()
     {
@@ -370,6 +438,7 @@ internal static class PilotTests
             Usage();
             Pauses();
             ModeAndGroups();
+            ForceChecks();
             return 0;
         }
         catch (Exception ex)

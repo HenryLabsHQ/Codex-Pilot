@@ -1064,6 +1064,118 @@ class Hooks(unittest.TestCase):
             db.commit()
         self.assertEqual(self.helper("native-target",token),{})
 
+    def pause_request(self, automatic=True, turn="lost"):
+        import uuid
+        row = self.helper("tail", "A")
+        req = dict(key=uuid.uuid4().hex, run=self.cfg["runId"], turn=turn, status=row["status"],
+                   stamp=row["lastEventTime"], activity=row["lastActivityAt"], queueKey=row["queueKey"],
+                   until=int(time.time()*1000)+90000, automatic=automatic)
+        self.cfg["threads"]["A"]["pauseRequest"] = req
+        self.save()
+        return req
+
+    def unfinished(self, extra=None):
+        stamp = int(time.time()*1000)-60000
+        events = [dict(timestamp=stamp, payload=dict(type="task_started", turn_id="lost"))]
+        if extra:
+            events.append(dict(timestamp=stamp+2000, payload=extra))
+        (self.home/"A.jsonl").write_text("".join(json.dumps(e)+"\n" for e in events))
+
+    def test_pause_check_opt_in_no_replay_or_saved_prompt(self):
+        self.unfinished()
+        self.pause_request()
+        self.queue_step()  # Off by default.
+        self.cfg.update(forceContinue=True, recoveryOnly=True)
+        self.save()
+        self.queue_step("checkTurn")
+        self.queue_step()
+        self.assertEqual(self.helper("tail","A")["queueWakeState"],"waiting")
+        self.pause_request(False)
+        self.queue_step()  # A new key cannot replay an unconfirmed click.
+        self.assertFalse(self.calls())
+        self.trace([dict(type="task_started", turn_id="next")])
+        self.queue_step()
+        self.assertNotIn("queueWake",self.state())
+        self.assertEqual((self.hooks/"ralph-loop.log").read_text().count("PAUSE_RESUMED"),1)
+
+    def test_manual_pause_probe_no_opt_in_and_changed_authority(self):
+        self.unfinished()
+        req=self.pause_request(False)
+        for key, invalid in (("stamp","stale"),("run","wrong"),("turn","next"),("activity",1),
+                             ("status","aborted"),("queueKey","wrong"),("until",1),("automatic",1)):
+            old=req[key]
+            req[key]=invalid
+            self.save()
+            self.queue_step()
+            req[key]=old
+        self.cfg["threads"]["A"]["enabled"]=False
+        self.save()
+        self.queue_step()
+        self.cfg["threads"]["A"]["enabled"]=True
+        self.save()
+        self.queue_step("checkTurn",11)
+        self.queue_step()
+        self.pause_request(False)
+        self.queue_step("checkTurn",20)
+        self.pause_request(False)
+        self.queue_step()
+        self.assertFalse(self.calls())
+
+    def test_pause_probe_skips_sleep_approval_limits_queue_and_interrupt(self):
+        self.cfg.update(forceContinue=True)
+        for event in (dict(type="function_call",name="clock.sleep",arguments='{"duration_ms":900000}'),
+                      dict(type="approval_request"), dict(type="request_user_input"),
+                      dict(type="task_complete",turn_id="lost",last_agent_message="done"),
+                      dict(type="usage_limit_reached",turn_id="lost")):
+            self.unfinished(event)
+            self.pause_request()
+            self.queue_step()
+        self.unfinished()
+        self.write_session(dict(count=1))
+        self.cfg["threads"]["A"]["maxLoops"]=1
+        self.pause_request()
+        self.queue_step()
+        self.cfg["threads"]["A"]["maxLoops"]=0
+        self.queued_item("untouched")
+        self.pause_request()
+        self.queue_step()
+        self.unfinished(dict(type="turn_aborted",turn_id="lost"))
+        self.dispatch_now()
+        self.pause_request()
+        self.queue_step()
+        self.cfg["forceInterrupted"]=True
+        self.save()
+        self.queue_step("checkQueue")
+        self.queue_step()
+        self.assertFalse(self.calls())
+
+    def test_pause_permit_rechecks_live_approval_activity_opt_in_and_owner(self):
+        import uuid
+        self.unfinished()
+        self.cfg.update(forceContinue=True,ownerPid=1234)
+        req=self.pause_request()
+        token=str(uuid.uuid4())
+        with contextlib.closing(sqlite3.connect(self.home/"state_5.sqlite")) as db:
+            db.execute("UPDATE threads SET title='Unique' WHERE id='A'")
+            db.commit()
+        (self.hooks/"ralph-daemon.pid").write_text(json.dumps(dict(parentPid=1234,pid=5678,runId="first")))
+        wake=dict(turn="lost",key="",checkId=req["key"],status="checking")
+        ticket=dict(token=token,turn="lost",key="",stamp=req["stamp"],activity=req["activity"],queueKey="",
+                    checkId=req["key"],pid=5678,run="first",action="checkTurn",expires=int(time.time()*1000)+30000)
+        self.write_session(dict(queuePending=ticket,queueWake=wake))
+        self.assertEqual(self.helper("native-target",token)["action"],"checkTurn")
+        for key,value in (("forceContinue",False),("enabled",False),("runId","new"),("ownerPid",8)):
+            old=self.cfg[key]
+            self.cfg[key]=value
+            self.save()
+            self.assertEqual(self.helper("native-target",token),{})
+            self.cfg[key]=old
+        self.save()
+        for event in ("approval_request","agent_message","turn_aborted"):
+            with (self.home/"A.jsonl").open("a") as f:
+                f.write(json.dumps(dict(timestamp=int(time.time()*1000),payload=dict(type=event,turn_id="lost")))+"\n")
+            self.assertEqual(self.helper("native-target",token),{})
+
     def test_hyphen_prompt_is_one_cli_value(self):
         self.cfg["defaultPrompt"] = "- first item\n- second item"
         self.save()

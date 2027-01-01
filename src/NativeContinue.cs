@@ -79,6 +79,40 @@ namespace CodexRalphController
             return Unique(Buttons(doc, name).Where(x => x.Current.ClassName.Split(' ').Contains("sidebar-item")
                 && x.Current.IsEnabled && !x.Current.IsOffscreen));
         }
+        // The rollout may end in task_started after a crash. The desktop still
+        // knows which threads are working. A missing spinner is a reason to
+        // inspect a chat, never permission to send a message.
+        static bool HasActivity(Element item)
+        {
+            return item == null || Controls(item, ControlType.StatusBar).Any(x => !x.Current.IsOffscreen);
+        }
+        internal static Dictionary<string, string> ScanSidebar(string[] titles, Func<Element> locate = null)
+        {
+            var result = new Dictionary<string, string>(StringComparer.Ordinal);
+            try
+            {
+                var w = locate == null ? Unique(Element.RootElement.FindAll(TreeScope.Children,
+                    Condition.TrueCondition).Cast<Element>().Where(IsDesktop)) : locate();
+                var doc = w == null ? null : Document(w);
+                if (doc == null) return result;
+                foreach (string name in titles.Distinct(StringComparer.Ordinal))
+                {
+                    var item = Sidebar(doc, name);
+                    result[name] = item == null ? "title" : HasActivity(item) ? "active" : "check";
+                }
+            }
+            catch { result.Clear(); }
+            return result;
+        }
+        static bool Blocked(Element doc, string name)
+        {
+            if (HasActivity(Sidebar(doc, name))) return true;
+            return Controls(doc, ControlType.Button).Any(b => !b.Current.IsOffscreen && b.Current.IsEnabled &&
+                (Regex.IsMatch(b.Current.Name ?? "", @"^(?:批准|允许一次|始终允许|同意并继续|Approve|Allow once|Always allow|Allow this session)$",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) ||
+                 (b.Current.ClassName.Split(' ').Contains("size-token-button-composer") &&
+                    Regex.IsMatch(b.Current.Name ?? "", @"^(?:Stop|Send|停止|发送|傳送)(?:$|\s)", RegexOptions.IgnoreCase))));
+        }
         static Element Document(Element window)
         {
             return Unique(Controls(window, ControlType.Document).Where(d => d.Current.AutomationId == "RootWebArea" &&
@@ -224,7 +258,9 @@ namespace CodexRalphController
             {
                 t = read();
                 if (t == null) return Changed;
-                bool visit = t.action == "visit", queue = t.action == "resumeQueue", restart = t.action == "resumeTurn";
+                bool probe = t.action == "checkTurn" || t.action == "checkQueue";
+                bool visit = t.action == "visit", queue = t.action == "resumeQueue" || t.action == "checkQueue",
+                    restart = t.action == "resumeTurn" || t.action == "checkTurn";
                 if (!visit && !queue && !restart && !string.IsNullOrEmpty(t.action) && t.action != "network") return Changed;
                 window = locate();
                 if (window == null) return NoWindow;
@@ -234,6 +270,7 @@ namespace CodexRalphController
                 var doc = Document(window);
                 if (doc == null) return NoWindow;
                 original = doc.Current.Name;
+                if (probe && HasActivity(Sidebar(doc, t.name))) return 17;
                 if (original != t.name || visit)
                 {
                     if (inspectOnly) return WrongThread;
@@ -242,6 +279,7 @@ namespace CodexRalphController
                     if (doc == null || doc.Current.Name != original || IsIconic(hwnd)) return Changed;
                     var dest = Sidebar(doc, t.name);
                     if (dest == null || Sidebar(doc, original) == null) return WrongThread;
+                    if (probe && HasActivity(dest)) return 17;
                     if (!EmptyEditor(doc) || lastInput() != input) return Busy;
                     // Visiting an idle thread is itself the one permitted action.
                     if (visit) invoked = true;
@@ -256,6 +294,7 @@ namespace CodexRalphController
                     return 0;
                 }
                 if (doc == null || Sidebar(doc, t.name) == null) return WrongThread;
+                if (probe && Blocked(doc, t.name)) return 17;
                 var timer = Stopwatch.StartNew();
                 while (queue ? QueueButton(doc) == null : Button(doc) == null || (!restart && !MatchesError(doc, t.code)))
                 {
@@ -270,6 +309,7 @@ namespace CodexRalphController
                 if (doc == null || doc.Current.Name != t.name || !EmptyEditor(doc) ||
                     (!queue && !restart && !MatchesError(doc, t.code)) || (!queue && QueueButton(doc) != null))
                     return Changed;
+                if (probe && Blocked(doc, t.name)) return 17;
                 var control = queue ? QueueButton(doc) : Button(doc);
                 if (control == null) return NoButton;
                 if (lastInput() != input || IsIconic(hwnd)) return Busy;

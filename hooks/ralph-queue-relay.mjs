@@ -261,7 +261,9 @@ export function observeQueue(id, row, run) {
       changed = true;
     }
     if (s.queueWake && s.queueWake.turn !== row.lastTurnId) {
-      if (s.queueWake.manual && ["running","idle"].includes(row.status)) log("INTERRUPT_RESUMED", id);
+      if (s.queueWake.manual && ["waiting","uncertain"].includes(s.queueWake.status) &&
+          ["running","idle"].includes(row.status))
+        log(s.queueWake.checkId ? "PAUSE_RESUMED" : "INTERRUPT_RESUMED", id);
       delete s.queueWake;
       changed = true;
     }
@@ -284,11 +286,40 @@ export function observeQueue(id, row, run) {
   });
 }
 
+// A request from the read-only sidebar scan is not a normal resumeKey. It
+// cannot release a completion/limit, reserve a follow-up, or authorize a send.
+function pauseAction(row, s, cfg, id, run, now) {
+  const t = cfg.threads[id], p = t.pauseRequest, w = s.queueWake;
+  if (!p || !run || !/^[a-f0-9]{32}$/.test(p.key || "") || p.run !== run ||
+      p.turn !== row.lastTurnId || p.stamp !== row.lastEventTime || p.status !== row.status ||
+      p.activity !== row.lastActivityAt || p.queueKey !== (row.queueKey || "") ||
+      !Number.isSafeInteger(p.until) || p.until <= now || p.until > now + 120000 ||
+      typeof p.automatic !== "boolean" || (p.automatic && cfg.forceContinue !== true) ||
+      row.queueUnconfirmed || row.sleepUntil > now || limited(s,t) || s.pending || s.nativePending ||
+      s.networkClicked === p.turn || w?.checkId === p.key ||
+      (w?.turn === p.turn && ["checking","waiting","uncertain"].includes(w.status))) return "";
+  if (row.status === "running") {
+    if (row.lastEventType !== "task_started" || !p.activity || p.activity > now || s.pauseReason ||
+        (p.automatic && now - p.activity < 3000)) return "";
+  } else if (row.status !== "aborted" || row.lastEventType !== "turn_aborted" ||
+      s.pauseReason !== "interrupted" || s.pauseTurn !== p.turn ||
+      (p.automatic && cfg.forceInterrupted !== true)) return "";
+  if (row.queued) {
+    if (!row.queueKey || row.queueCount !== 1 || (p.automatic && cfg.forceInterrupted !== true && !row.queueOwned)) return "";
+    return "checkQueue";
+  }
+  return !row.queueKey && !row.queueCount ? "checkTurn" : "";
+}
+
 function queueAction(row, s, cfg, id, run, now) {
   if (!row?.lastTurnId || row.id !== id || row.queueUnknown || row.approvalRequired ||
       row.stopPhraseHit || row.quotaLimited || !enabled(cfg, id, run) ||
       s.pending?.sending || s.nativePending?.expires > now || s.queuePending?.expires > now) return "";
   const t = cfg.threads[id];
+  const check = pauseAction(row, s, cfg, id, run, now);
+  if (check) return check;
+  if (s.queueWake?.turn === row.lastTurnId && s.queueWake.checkId &&
+      ["checking","waiting","uncertain"].includes(s.queueWake.status)) return "";
   if (row.status === "aborted" && row.lastEventType === "turn_aborted" &&
       s.pauseReason === "interrupted" && s.pauseTurn === row.lastTurnId &&
       t.resumeKey && t.resumeKey !== s.resumeKey && t.resumeInterruptedTurn === row.lastTurnId &&
@@ -308,20 +339,21 @@ function queueAction(row, s, cfg, id, run, now) {
   return "visit";
 }
 
-// The automatic path may only visit a previously submitted, unchanged item.
-// Using a Continue button requires a separate, single-use user decision.
+// A visit only opens a previously submitted item. Continue needs a separate
+// one-use request: explicit confirmation or an opted-in desktop check.
 export function wakeQueued(id, row, run, execute) {
   const ticket = update(id, s => {
     const cfg = readConfig(), now = Date.now();
     const action = queueAction(row, s, cfg, id, run, now);
     if (!action) return;
     const key = cfg.threads[id].resumeKey || "", manual = action !== "visit";
-    if (manual) s.resumeKey = key; // Consume before accessing the desktop, even on timeout.
+    const checkId = action === "checkTurn" || action === "checkQueue" ? cfg.threads[id].pauseRequest.key : "";
+    if (manual && !checkId) s.resumeKey = key;
     const attempts = s.queueWake?.key === row.queueKey ? s.queueWake.attempts || 0 : 0;
-    s.queueWake = { turn:row.lastTurnId, key:row.queueKey, manual, attempts:attempts+1,
+    s.queueWake = { turn:row.lastTurnId, key:row.queueKey, manual, checkId, attempts:attempts+1,
       done:true, status:"checking", at:now };
     s.queuePending = { token:randomUUID(), action, turn:row.lastTurnId, stamp:row.lastEventTime,
-      run, key, queueKey:row.queueKey, expires:now+30000, pid:process.pid };
+      run, key, queueKey:row.queueKey, checkId, activity:row.lastActivityAt, expires:now+30000, pid:process.pid };
     return s.queuePending;
   });
   if (!ticket) return false;
@@ -331,6 +363,8 @@ export function wakeQueued(id, row, run, execute) {
       fresh.lastEventTime === ticket.stamp && fresh.queueKey === ticket.queueKey &&
       fresh.queued === row.queued && !fresh.queueUnknown && !fresh.approvalRequired &&
       !fresh.stopPhraseHit && !fresh.quotaLimited && enabled(readConfig(), id, run) &&
+      (!ticket.checkId || (fresh.lastActivityAt === ticket.activity && fresh.sleepUntil <= Date.now() &&
+        readConfig()?.threads?.[id]?.pauseRequest?.key === ticket.checkId)) &&
       (ticket.action !== "visit" || (fresh.queueOwned && fresh.networkRecovery && !fresh.recoveryOnly))) {
     try { result = execute(ticket.token); } catch { result = -1; }
   }
@@ -339,13 +373,15 @@ export function wakeQueued(id, row, run, execute) {
     delete s.queuePending;
     const wake = s.queueWake;
     if (!wake || wake.turn !== ticket.turn || wake.key !== ticket.queueKey) return null;
-    const beforeClick = {10:"window",11:"busy",12:"title",13:"button",14:"changed",15:"offline"}[result];
+    const beforeClick = {10:"window",11:"busy",12:"title",13:"button",14:"changed",15:"offline",17:"active"}[result];
     wake.status = beforeClick || (result === 0 ? "waiting" : "uncertain");
     if (beforeClick && !wake.manual) {
       wake.done = false;
       wake.nextAt = Date.now() + (wake.attempts > 3 ? 120000 : result === 11 ? 15000 : 45000);
     }
-    if (wake.manual || !beforeClick || wake.attempts === 1)
+    if (wake.checkId)
+      log(beforeClick ? "RESUME_SKIPPED" : result === 0 ? "RESUME_REQUESTED" : "RESUME_UNCONFIRMED", id, "code=" + result);
+    else if (wake.manual || !beforeClick || wake.attempts === 1)
       log(beforeClick ? "QUEUE_BLOCKED" : result !== 0 ? "QUEUE_UNCONFIRMED" :
         wake.manual ? "INTERRUPT_REQUESTED" : "QUEUE_VISITED", id, "code=" + result);
     return null;

@@ -47,6 +47,20 @@ namespace CodexRalphController
                 case "QUEUE_WAITING": return T("排队未启动，未重复发送", "Still queued · no duplicate sent");
                 case "QUEUE_BLOCKED": return T("未能唤醒，请查看对话状态", "Wake blocked · check thread status");
                 case "QUEUE_UNCONFIRMED": return T("启动未确认，未重复发送", "Start unconfirmed · no resend");
+                case "RESUME_REQUESTED": return T("已点原生「继续」，等待新一轮", "Continue clicked · awaiting a new turn");
+                case "PAUSE_RESUMED": return T("已确认暂停的对话重新运行", "Paused thread resumed");
+                case "RESUME_UNCONFIRMED": return T("继续结果未确认，已阻止重复点击", "Resume unconfirmed · repeat clicks blocked");
+                case "RESUME_SKIPPED":
+                    switch (detail.Trim())
+                    {
+                        case "code=10": return T("请保持一个 Codex 窗口可见", "Keep one Codex window visible");
+                        case "code=11": return T("正在输入或有草稿，已跳过", "Typing or draft detected · skipped");
+                        case "code=12": return T("请检查对话重名或展开侧栏", "Check titles and expand the sidebar");
+                        case "code=13": return T("没有可用的原生「继续」，已跳过", "No native Continue available · skipped");
+                        case "code=15": return T("离线，已跳过本次恢复", "Offline · resume skipped");
+                        case "code=17": return T("对话活跃或有待处理操作，已跳过", "Active or blocked · skipped");
+                        default: return T("对话或守护设置已变化，已跳过", "Thread or settings changed · skipped");
+                    }
                 case "INTERRUPT_REQUESTED": return T("已按确认继续一次，等待运行", "One-time resume requested");
                 case "INTERRUPT_RESUMED": return T("已确认中断的对话恢复运行", "Interrupted thread resumed");
                 case "QUEUE_CONTINUE":

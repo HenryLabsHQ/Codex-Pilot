@@ -141,6 +141,14 @@ function tick() {
         (s.queueWake && s.queueWake.turn !== turn) || (receipt && (receipt.turn !== turn ||
         (!receipt.key && row?.queueOwned) || (!receipt.warned && nowMs - receipt.acceptedAt >= 45000))))
       observeQueue(id, row, run);
+    const check = cfg.threads[id].pauseRequest;
+    if (row && (row.status === "running" || row.status === "aborted") &&
+        check?.run === run && check.turn === turn && check.until > nowMs &&
+        check.key !== s.queueWake?.checkId && wakeQueued(id, row, run, nativeContinue)) {
+      idle.delete(id);
+      cached = null;
+      break;
+    }
     if (row && (row.queued || row.status === "aborted")) {
       idle.delete(id);
       const visit = row.queueOwned && !cfg.recoveryOnly && row.networkRecovery && nowMs - row.queueSince >= 12000 &&

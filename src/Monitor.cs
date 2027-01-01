@@ -51,6 +51,7 @@ namespace CodexRalphController
         }
         void BeginRun()
         {
+            ResetPauseChecks();
             restarts.Clear();
             runSince = lastCheck = checkpoint = Clock;
             nextRetry = 0;
@@ -60,6 +61,7 @@ namespace CodexRalphController
         }
         void EndRun()
         {
+            ResetPauseChecks();
             SaveSession();
             runSince = nextRetry = lastCheck = 0;
             healthIssue = "";

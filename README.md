@@ -4,7 +4,7 @@
 
 **Watch several Codex threads. Resume interrupted work or keep unfinished tasks moving.**
 
-[![Download for Windows x64](https://img.shields.io/badge/Windows_x64-Download_beta-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.7/CodexPilot-Setup.exe)
+[![Download for Windows x64](https://img.shields.io/badge/Windows_x64-Download_beta-18181B?style=for-the-badge)](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.8/CodexPilot-Setup.exe)
 [![MIT license](https://img.shields.io/badge/License-MIT-606068?style=for-the-badge)](LICENSE)
 
 [简体中文](README.zh-CN.md) · [Release notes](https://github.com/HenryLabsHQ/Codex-Pilot/releases) · [Report a bug](https://github.com/HenryLabsHQ/Codex-Pilot/issues)
@@ -18,10 +18,24 @@ One thread is fixing a layout. Another is running tests. A third needs your appr
 ## Get started in three steps
 
 1. Install and sign in to Codex on 64-bit Windows 10 or 11. Pilot uses the default `%USERPROFILE%\.codex` profile. It needs a local `codex.exe` supporting `queue --thread --message --resume`. Check with `codex queue --help` if needed.
-2. [Download **CodexPilot-Setup.exe**](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.7/CodexPilot-Setup.exe) and double-click it. Setup checks Python 3.9+ with SQLite and Node.js 18+. It asks before using WinGet to install missing tools. This beta is unsigned. A SHA-256 checksum is attached to the release. Restart Codex and review the Stop hook in its Hooks settings. Setup leaves hook trust decisions to you. The desktop monitor can also detect idle threads through local records.
+2. [Download **CodexPilot-Setup.exe**](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.8/CodexPilot-Setup.exe) and double-click it. Setup checks Python 3.9+ with SQLite and Node.js 18+. It asks before using WinGet to install missing tools. This beta is unsigned. A SHA-256 checksum is attached to the release. Restart Codex and review the Stop hook in its Hooks settings. Setup leaves hook trust decisions to you. The desktop monitor can also detect idle threads through local records.
 3. Open **Codex Pilot** from the desktop. It starts paused. Select a low-risk test thread, save its prompt, set **Max turns** to 2 for a first run, then choose **Start**. You can minimize Pilot or keep it in the tray. Choose **Stop** to end monitoring. Already submitted work remains in Codex.
 
-## Beta 7 · Did that thread actually start?
+## Beta 8 · Pick up a paused thread
+
+After Codex closes unexpectedly, a thread can still look busy in its local log while the desktop waits for **Continue**. Pilot can now check both.
+
+- **One thread** — Select it and choose **Check & resume**. For a recorded interruption, use **Resume once** or **Resume queue**.
+- **Several threads** — Choose **Resume selected** while monitoring. It checks the selected threads in the current filtered list and asks before resuming an interruption or queued item.
+- **While you’re away** — Turn on **Force resume** at the bottom of the sidebar. Click the label to choose **3 seconds** or **30 seconds**. This feature is off by default and starts with 30 seconds. Automatic checks cover selected threads across all groups.
+
+Pilot first checks the working indicator in the Codex sidebar. For a possible pause, it opens the matching thread and rechecks the turn, composer and native Continue control. It skips active threads, scheduled sleep, approvals and drafts. Pause checks never send a template. Look in **Activity** to see whether a new turn started.
+
+**Manual stops stay stopped by default.** Turning on **Include manual stops** also allows a recorded interruption to resume, including a single unchanged paused queue item. With this option on, deselect a thread or stop monitoring before stopping that task in Codex.
+
+**Low CPU overhead.** In a read-only test with three active threads on one Windows PC with 16 logical processors, the sidebar checker averaged **0.08%** of total CPU capacity at 3 seconds (21 scans) and **0.01%** at 30 seconds (5 scans). These figures use the checker process’s CPU time. They exclude Codex, other monitoring features and resumed work. Results vary by machine and workload.
+
+### Did that thread actually start?
 
 **Queued** means Codex accepted a message. **Running** means a new turn appeared in the local activity record. You can follow both steps in Activity.
 
@@ -29,9 +43,9 @@ One thread is fixing a layout. Another is running tests. A third needs your appr
 | --- | --- |
 | Queued · awaiting start | In Continuous mode, Pilot requests a resume with the original submission. After 12 seconds it can open the matching sidebar entry once to let Codex pick up that item. It never sends a second copy. |
 | Still queued · open thread | Check the original queue in Codex. A hidden window, draft, duplicate title, edited message or multiple pending messages can prevent a safe handoff. |
-| Interrupted · queue paused | Select the monitored thread and choose **Resume queue**. Confirm once to resume the existing item. If there is no queue, **Resume once** uses the native Continue control. Starting the monitor alone leaves interruptions paused. |
+| Interrupted · queue paused | Select the monitored thread and choose **Resume queue**. Confirm once to resume the existing item. If there is no queue, **Resume once** uses the native Continue control. Recorded interruptions stay paused by default. |
 
-Keep one Codex window visible with the sidebar expanded. You can turn off automatic switching under **Settings → Resume with native Continue**. Opening a chat can start work and use quota.
+Keep one Codex window visible with the sidebar expanded. To disable automatic switching, turn off both **Settings → Connection and queue recovery** and **Force resume** in the sidebar. Opening a chat can start work and use quota.
 
 ## Choose when Pilot steps in
 
@@ -50,15 +64,15 @@ Stop monitoring to switch modes. Pilot remembers the choice and always opens pau
 
 ### If the connection keeps dropping
 
-After consecutive failures without progress, Pilot waits at least 5, 30 and 120 seconds before trying again. It then checks every five minutes and spaces out further attempts up to 30 minutes apart without fresh evidence of recovery. A local proxy listening on a port does not prove upstream availability. **Settings → Resume with native Continue** controls automatic desktop clicks. Resumed work can use your normal Codex allowance.
+After consecutive failures without progress, Pilot waits at least 5, 30 and 120 seconds before trying again. It then checks every five minutes and spaces out further attempts up to 30 minutes apart without fresh evidence of recovery. A local proxy listening on a port does not prove upstream availability. Control these retries under **Settings → Connection and queue recovery**. Resumed work can use your normal Codex allowance.
 
 Pilot checks file changes between full scans. In a 61-second idle test with three simulated threads, the background monitor launched the inventory helper 3 times, down from 21 in Beta 5. Both versions detected the next change in under 3 seconds in that test. Results vary with thread activity.
 
-**Already on Beta 3–6?** Open **Settings → Check for updates**.
+**Already on Beta 3–7?** Open **Settings → Check for updates**.
 
 ## Updating Pilot
 
-**Coming from Beta 1 or Beta 2?** Stop monitoring, close Pilot and run the [Windows installer](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.7/CodexPilot-Setup.exe) once. Your prompts, presets, selected threads and pause history stay in place. Earlier builds have no built-in update checker.
+**Coming from Beta 1 or Beta 2?** Stop monitoring, close Pilot and run the [Windows installer](https://github.com/HenryLabsHQ/Codex-Pilot/releases/download/v2.1.0-beta.8/CodexPilot-Setup.exe) once. Your prompts, presets, selected threads and pause history stay in place. Earlier builds have no built-in update checker.
 
 Open **Settings** using the gear at the bottom of the sidebar. While Pilot is open, it checks the public GitHub releases once every 24 hours, including beta versions. You can check manually, switch off automatic checks, or snooze a release for a day. The sidebar shows a short preview without interrupting a running thread.
 
@@ -75,7 +89,7 @@ If the log is missing or inconclusive, Pilot keeps the reported reset time. A ge
 | When Pilot sees | What happens |
 | --- | --- |
 | A clear completion message | Follow-ups for that thread pause. You can turn completion detection off. |
-| A request for input, a pending approval, or an interruption | The thread waits. Handle approvals in Codex. |
+| A request for input or a pending approval | The thread waits for you to respond in Codex. |
 | Repeated similar replies without signs of progress | Pilot pauses after three stalled turns by default. Check the thread before resuming. |
 | An explicit usage limit | Wait for the reset, evidence of local proxy recovery, or your confirmation. With no reliable signal, the thread stays paused. |
 | A stop phrase or turn limit | Follow-ups stop for that thread. A limit of 0 is unlimited. |

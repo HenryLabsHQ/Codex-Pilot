@@ -243,6 +243,7 @@ namespace CodexRalphController
                         c.enabled = true;
                         c.ownerPid = Process.GetCurrentProcess().Id;
                         c.runId = Guid.NewGuid().ToString("N");
+                        foreach (var thread in c.threads.Values) thread.pauseRequest = null;
                         c.codexExe = exe;
                     }))
                     {

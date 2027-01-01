@@ -89,6 +89,7 @@ namespace CodexRalphController
         void RenderGuardTools()
         {
             if (!toolsReady) return;
+            RenderPauseChecks();
             editingTools = true;
             var normal = N<RadioButton>("ContinuousMode");
             var recovery = N<RadioButton>("RecoveryMode");
@@ -103,7 +104,7 @@ namespace CodexRalphController
                 "Only recover connection failures and cleared quota pauses using native Continue. No automatic prompts.");
             var hint = L("ModeHint");
             hint.Text = groupFilter != null ? T("守护范围包含其他分组的勾选", "All selected threads across groups") :
-                cfg.recoveryOnly ? (prefs.networkRecovery ? T("只用原生「继续」，不自动发指令", "Native Continue only · no new prompts") :
+                cfg.recoveryOnly ? (prefs.networkRecovery || cfg.forceContinue ? T("只用原生「继续」，不自动发指令", "Native Continue only · no new prompts") :
                 T("仅观察，原生恢复已关闭", "Watch only · native recovery off")) :
                 T("任务未完成时按指令续跑", "Continue unfinished tasks with saved prompts");
             hint.ToolTip = hint.Text + (unlocked ? "" : T("\n停止守护后可以切换模式。", "\nStop monitoring to change modes."));
@@ -141,6 +142,7 @@ namespace CodexRalphController
             if (Modal || starting || preflighting || installing || closing) return false;
             Show("GroupsPage", groups);
             Show("HealthPage", !groups);
+            Show("ForcePage", false);
             Show("ToolOverlay", true);
             AutomationProperties.SetName(B("CloseTools"), T("关闭", "Close"));
             L("ToolTitle").Text = groups ? T("对话分组", "Thread groups") : T("守护体检", "Monitor checks");
@@ -159,8 +161,9 @@ namespace CodexRalphController
         void CloseTools()
         {
             bool groups = N<StackPanel>("GroupsPage").Visibility == Visibility.Visible;
+            bool force = N<StackPanel>("ForcePage").Visibility == Visibility.Visible;
             Show("ToolOverlay", false);
-            B(groups ? "EditGroups" : "ShowChecks").Focus();
+            B(force ? "EditForce" : groups ? "EditGroups" : "ShowChecks").Focus();
         }
 
         void RenderGroupPage(string feedback = null)

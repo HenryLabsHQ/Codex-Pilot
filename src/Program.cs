@@ -13,8 +13,8 @@ using System.Windows.Threading;
 [assembly: System.Reflection.AssemblyCompany("HenryLabsHQ")]
 [assembly: System.Reflection.AssemblyProduct("Codex Pilot")]
 [assembly: System.Reflection.AssemblyDescription("Unofficial Windows companion for local Codex threads")]
-[assembly: System.Reflection.AssemblyVersion("2.1.0.7")]
-[assembly: System.Reflection.AssemblyInformationalVersion("2.1.0-beta.7")]
+[assembly: System.Reflection.AssemblyVersion("2.1.0.8")]
+[assembly: System.Reflection.AssemblyInformationalVersion("2.1.0-beta.8")]
 namespace CodexRalphController
 {
     internal static class Program
@@ -140,6 +140,7 @@ namespace CodexRalphController
             WireSettings();
             WireDesktop();
             WireGuardTools();
+            WirePauseChecks();
             loading = false;
             LoadEditor();
             Header();
@@ -154,7 +155,8 @@ namespace CodexRalphController
             });
             Click("WakeChecked", async () =>
             {
-                await Wake(true);
+                if (cfg.enabled) await CheckPaused(false, null);
+                else await Wake(true);
             });
             Click("Guard", async () =>
             {
@@ -223,6 +225,7 @@ namespace CodexRalphController
             }
 
             if (cfg.stallLimit < 2 || cfg.stallLimit > 100) cfg.stallLimit = 3;
+            if (!ValidInterval(cfg.forceIntervalSeconds)) cfg.forceIntervalSeconds = 30;
             if (cfg.threads == null)
                 cfg.threads = new Dictionary<string, ThreadConfig>();
             if (cfg.presets == null)
@@ -302,6 +305,7 @@ namespace CodexRalphController
             if (!Change(c =>
             {
                 var t = Ensure(c, r.id, r.name);
+                if (t.enabled != value) t.pauseRequest = null;
                 t.enabled = value;
                 t.name = r.name;
             }))

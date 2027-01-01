@@ -255,6 +255,22 @@ namespace CodexRalphController
             if (row.status == "running")
             {
                 if (Sleeping(row)) return T("休眠至 ", "Sleeping until ") + LocalTime(row.sleepUntil);
+                if (!string.IsNullOrEmpty(row.pauseCheckKey))
+                {
+                    switch (row.queueWakeState)
+                    {
+                        case "checking": return T("正在核对原生继续", "Checking Continue");
+                        case "waiting": return Clock - row.pauseCheckAt >= 45000 ?
+                            T("结果未确认 · 未重复点击", "Unconfirmed · no repeat click") :
+                            T("已点继续 · 等待启动", "Resuming · awaiting activity");
+                        case "uncertain": return T("结果未确认 · 未重复点击", "Unconfirmed · no repeat click");
+                        case "busy": return T("等待输入结束或清空草稿", "Waiting for an empty composer");
+                        case "button": return T("未找到原生继续", "Continue unavailable");
+                        case "title": return T("请检查侧栏和重名", "Check sidebar and titles");
+                        case "window": return T("请打开 Codex 窗口", "Open Codex");
+                        case "offline": return T("离线 · 等待恢复", "Offline · waiting");
+                    }
+                }
                 if (row.queued) return T("运行中 · 有排队消息", "Running · message queued");
                 if (Stale(row)) return T("疑似卡住 · ", "Check thread · ") +
                     ((Clock - Math.Max(row.lastActivityAt, row.sleepUntil)) / 60000) + T(" 分钟无活动", " min inactive");
@@ -327,9 +343,14 @@ namespace CodexRalphController
             int idle = selected.Count(r => r.status == "idle" && !r.queued && !r.queueUnknown && !r.queueUnconfirmed &&
                 !r.approvalRequired && !WaitingForQuota(r) && string.IsNullOrEmpty(r.pauseReason));
             var wake = B("WakeChecked");
-            wake.IsEnabled = ready && !sending && !starting && !cfg.enabled && idle > 0;
+            L("WakeCheckedLabel").Text = cfg.enabled ? (scanning ? T("正在检查…", "Checking…") :
+                T("检查并继续已勾选", "Resume selected")) : T("唤醒已勾选", "Wake selected");
+            AutomationProperties.SetName(wake, L("WakeCheckedLabel").Text);
+            wake.IsEnabled = ready && !sending && !starting && !installing && !stopFailed &&
+                (cfg.enabled ? !scanning && selected.Count > 0 : idle > 0);
             ToolTipService.SetShowOnDisabled(wake, true);
-            wake.ToolTip = cfg.enabled ? T("守护中，先停止守护再批量唤醒", "Stop monitoring before a batch wake.") :
+            wake.ToolTip = cfg.enabled ? T("仅检查当前列表勾选的对话。跳过运行中、休眠和待确认任务，不发模板。",
+                "Check the selected chats in this list. Skip running, sleeping or blocked chats. No saved prompts.") :
                 idle > 0 ? T("仅向列表内已勾选的空闲对话发送一次指令。", "Send one prompt to each selected idle chat in this list.") :
                 selected.Any(r => r.networkError && r.networkRecovery) ?
                     T("网络暂停请点「启动守护」。Pilot 会使用原生「继续」，不发送模板。", "Start monitoring to use Continue without sending a prompt.") :

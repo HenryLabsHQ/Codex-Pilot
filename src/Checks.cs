@@ -34,6 +34,7 @@ namespace CodexRalphController
         string CheckKey()
         {
             return cfg.recoveryOnly + "|" + prefs.networkRecovery + "|" + prefs.proxyRecovery + "|" +
+                cfg.forceContinue + "|" + cfg.forceInterrupted + "|" + cfg.forceIntervalSeconds + "|" +
                 string.Join("|", cfg.threads.Where(t=>t.Value.enabled).Select(t=>t.Key).OrderBy(k=>k));
         }
 
@@ -124,8 +125,12 @@ namespace CodexRalphController
                         T("请打开 Codex 并保持窗口可见。", "Keep a Codex window visible.")) :
                         report.duplicate > 0 ? T("有同名或无标题对话，恢复时会跳过。", "Ambiguous titles will be skipped.") :
                         T("已找到 Codex 窗口", "Codex window available"), windows == 1 && report.duplicate == 0, false);
+                    if (cfg.forceContinue)
+                        AddCheck(T("强制继续", "Force resume"), L("ForceSummary").Text +
+                            (windows == 1 ? "" : T(" · 等待 Codex 窗口", " · waiting for Codex")),
+                            windows == 1 && !cfg.forceInterrupted, false);
                     AddCheck(T("异常恢复", "Recovery"), !prefs.networkRecovery ?
-                        T("原生恢复已关，可在设置中开启。", "Native recovery is off in Settings.") :
+                        T("断线和排队恢复已关，可在设置中开启。", "Connection and queue recovery is off in Settings.") :
                         report.errors + T(" 个网络中断，", " disconnected, ") +
                         report.interrupted + T(" 个已中断，", " interrupted, ") + report.blocked + T(" 个排队或待确认", " queued or pending approval"),
                         prefs.networkRecovery && report.blocked == 0 && report.interrupted == 0, false);
